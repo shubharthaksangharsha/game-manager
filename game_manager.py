@@ -15,11 +15,16 @@ import signal
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from pathlib import Path
 
 CONFIG_DIR = Path.home() / ".config" / "game-manager"
 LIBRARY_PATH = CONFIG_DIR / "library.json"
 LOG_DIR = CONFIG_DIR / "logs"
+COVER_DIR = CONFIG_DIR / "covers"
+GEMINI_ENV = Path.home() / ".config" / "facecam-lock" / "guard.env"
 
 RESOLUTIONS = [
     "640x480",
@@ -60,6 +65,228 @@ INTERESTING_LOG = (
     "OutputDebugString",
     "warn:d3d",
 )
+
+
+PCI_VENDOR = {"10de": "nvidia", "8086": "intel", "1002": "amd"}
+_GPU_CACHE: list[dict] | None = None
+
+
+def _lspci_names() -> dict[str, str]:
+    names: dict[str, str] = {}
+    try:
+        output = subprocess.check_output(["lspci", "-mm", "-D"], text=True, timeout=3)
+    except (OSError, subprocess.CalledProcessError):
+        return names
+    for line in output.splitlines():
+        parts = re.findall(r'"[^"]*"|\S+', line)
+        if len(parts) < 4:
+            continue
+        kind = parts[1].strip('"')
+        if "VGA" not in kind and "3D" not in kind and "Display" not in kind:
+            continue
+        device = parts[3].strip('"')
+        bracket = re.search(r"\[([^\]]+)]", device)
+        names[parts[0]] = bracket.group(1) if bracket else device
+    return names
+
+
+def _nvidia_product() -> str:
+    try:
+        output = subprocess.check_output(["nvidia-smi", "-L"], text=True, timeout=3)
+    except (OSError, subprocess.CalledProcessError):
+        return ""
+    match = re.search(r"GPU \d+: (.+?) \(UUID", output)
+    if not match:
+        return ""
+    name = re.sub(r"^NVIDIA\s+", "", match.group(1))
+    name = re.sub(r"^GeForce\s+", "", name)
+    return re.sub(r"\s+GPU$", "", name).strip()
+
+
+def available_gpus() -> list[dict]:
+    global _GPU_CACHE
+    if _GPU_CACHE is not None:
+        return _GPU_CACHE
+    labels = _lspci_names()
+    nvidia_name = _nvidia_product()
+    found: list[dict] = []
+    seen: set[str] = set()
+    drm = Path("/sys/class/drm")
+    cards = sorted(path for path in drm.glob("card[0-9]") if (path / "device" / "vendor").is_file())
+    for card in cards:
+        device = card / "device"
+        try:
+            vendor = device.joinpath("vendor").read_text().strip().lower().removeprefix("0x")
+            slot = device.joinpath("uevent").read_text(errors="replace")
+        except OSError:
+            continue
+        kind = PCI_VENDOR.get(vendor)
+        if not kind or kind in seen:
+            continue
+        slot_name = ""
+        slot_match = re.search(r"PCI_SLOT_NAME=(\S+)", slot)
+        if slot_match:
+            slot_name = slot_match.group(1)
+        label = nvidia_name if kind == "nvidia" and nvidia_name else labels.get(slot_name, "")
+        label = label.replace(" Graphics", "").replace(" Mobile / Max-Q", "").strip()
+        if not label:
+            label = {"nvidia": "NVIDIA", "intel": "Intel", "amd": "AMD"}[kind]
+        seen.add(kind)
+        found.append({"id": kind, "name": label})
+    found.sort(key=lambda gpu: 0 if gpu["id"] in ("nvidia", "amd") else 1)
+    _GPU_CACHE = found
+    return found
+
+
+def resolve_gpu(stored: str | None) -> str:
+    gpus = available_gpus()
+    ids = [gpu["id"] for gpu in gpus]
+    if stored in ids:
+        return str(stored)
+    for gpu in gpus:
+        if gpu["id"] in ("nvidia", "amd"):
+            return gpu["id"]
+    return ids[0] if ids else ""
+
+
+def gemini_keys() -> list[str]:
+    keys: list[str] = []
+
+    def add(raw: str) -> None:
+        for part in raw.replace(";", ",").split(","):
+            part = part.strip().strip("'\"")
+            if part and part not in keys:
+                keys.append(part)
+
+    for name in ("GEMINI_API_KEYS", "GEMINI_API_KEY"):
+        add(os.environ.get(name, ""))
+    try:
+        for line in GEMINI_ENV.read_text().splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            name, _, value = line.partition("=")
+            if name.strip() in ("GEMINI_API_KEYS", "GEMINI_API_KEY"):
+                add(value)
+    except OSError:
+        pass
+    return keys
+
+
+def gemini_title(name: str) -> str | None:
+    """Ask Gemini which game this library name is, so the cover search is exact."""
+    keys = gemini_keys()
+    if not keys:
+        return None
+    prompt = (
+        "Identify this Windows game. Reply with only its English Wikipedia page title. "
+        "Prefer the video-game article when a film shares the name. "
+        "Examples: The Matrix: Path of Neo, Ultimate Spider-Man (video game). "
+        f"Local name: {name}"
+    )
+    body = json.dumps(
+        {
+            "contents": [{"parts": [{"text": prompt}]}],
+            "generationConfig": {"temperature": 0, "maxOutputTokens": 40},
+        }
+    ).encode()
+    for model in ("gemini-2.5-flash-lite", "gemini-2.0-flash", "gemini-2.5-flash"):
+        request = urllib.request.Request(
+            f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={keys[0]}",
+            data=body,
+            headers={"Content-Type": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=12) as response:
+                payload = json.load(response)
+            text = payload["candidates"][0]["content"]["parts"][0]["text"]
+        except (OSError, urllib.error.URLError, json.JSONDecodeError, KeyError, IndexError, TypeError, TimeoutError):
+            continue
+        title = str(text).strip().strip('"').splitlines()[0].strip()
+        if title:
+            return title[:120]
+    return None
+
+
+def _wiki_get(url: str) -> dict | list | None:
+    request = urllib.request.Request(url, headers={"User-Agent": "game-manager/1.0 (personal library)"})
+    try:
+        with urllib.request.urlopen(request, timeout=12) as response:
+            return json.load(response)
+    except (OSError, urllib.error.URLError, json.JSONDecodeError, TimeoutError):
+        return None
+
+
+def wiki_image(title: str) -> str | None:
+    slug = urllib.parse.quote(title.replace(" ", "_"), safe="")
+    payload = _wiki_get(f"https://en.wikipedia.org/api/rest_v1/page/summary/{slug}")
+    if not isinstance(payload, dict):
+        return None
+    image = payload.get("originalimage") or payload.get("thumbnail") or {}
+    source = image.get("source") if isinstance(image, dict) else ""
+    return str(source) if source else None
+
+
+def wiki_search_image(query: str) -> str | None:
+    url = "https://en.wikipedia.org/w/api.php?" + urllib.parse.urlencode(
+        {"action": "opensearch", "search": f"{query} video game", "limit": "4", "namespace": "0", "format": "json"}
+    )
+    payload = _wiki_get(url)
+    titles = payload[1] if isinstance(payload, list) and len(payload) > 1 else []
+    for title in titles:
+        image = wiki_image(str(title))
+        if image:
+            return image
+    return None
+
+
+def cover_path(game_id: str) -> Path:
+    return COVER_DIR / f"{game_id}.jpg"
+
+
+def fetch_cover(game: dict) -> Path | None:
+    destination = cover_path(game["id"])
+    if destination.is_file() and destination.stat().st_size > 1000:
+        return destination
+    name = str(game.get("name") or game["id"])
+    title = gemini_title(name)
+    image = wiki_image(title) if title else None
+    if not image:
+        image = wiki_search_image(title or name)
+    if not image:
+        return None
+    request = urllib.request.Request(image, headers={"User-Agent": "game-manager/1.0 (personal library)"})
+    try:
+        with urllib.request.urlopen(request, timeout=20) as response:
+            data = response.read()
+    except (OSError, urllib.error.URLError, TimeoutError):
+        return None
+    if len(data) < 1000:
+        return None
+    COVER_DIR.mkdir(parents=True, exist_ok=True)
+    temporary = destination.with_suffix(".part")
+    temporary.write_bytes(data)
+    temporary.replace(destination)
+    return destination
+
+
+def fetch_missing_covers() -> None:
+    for game in load_library().get("games") or []:
+        if not cover_path(game["id"]).is_file():
+            fetch_cover(game)
+
+
+def queue_covers() -> None:
+    missing = [game for game in load_library().get("games") or [] if not cover_path(game["id"]).is_file()]
+    if not missing:
+        return
+    subprocess.Popen(
+        [sys.executable, str(Path(__file__).resolve()), "--covers"],
+        start_new_session=True,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
 
 
 def steam_root() -> Path:
@@ -351,7 +578,8 @@ def public_game(game: dict) -> dict:
         "fullscreen": bool(game.get("fullscreen")),
         "resolution": game.get("resolution") or "1024x768",
         "resolutions": RESOLUTIONS,
-        "gpu": game.get("gpu") or "nvidia",
+        "gpu": resolve_gpu(game.get("gpu")),
+        "cover": str(cover_path(game["id"])) if cover_path(game["id"]).is_file() else "",
         "dllOverrides": game.get("dllOverrides") or "",
         "configNote": config_note,
         "files": file_rows(game),
@@ -378,11 +606,13 @@ def cmd_get() -> int:
     proton = proton_path()
     games = [public_game(game) for game in library["games"]]
     save_library(library)
+    queue_covers()
     return ok(
         {
             "proton": str(proton) if proton else "",
             "protonReady": proton is not None,
             "resolutions": RESOLUTIONS,
+            "gpus": available_gpus(),
             "games": games,
         }
     )
@@ -453,7 +683,7 @@ def fresh_game(name: str, exe: Path, game_id: str) -> dict:
         "exe": str(exe),
         "fullscreen": False,
         "resolution": "1024x768",
-        "gpu": "nvidia",
+        "gpu": resolve_gpu("nvidia"),
         "dllOverrides": ",".join(overrides),
         "config": config,
         "files": files,
@@ -510,8 +740,9 @@ def cmd_update(body: dict) -> int:
         game["resolution"] = resolution
     if "gpu" in body:
         gpu = str(body["gpu"])
-        if gpu not in ("nvidia", "auto"):
-            return fail("GPU must be nvidia or auto")
+        choices = {item["id"] for item in available_gpus()}
+        if gpu not in choices:
+            return fail("That GPU is not on this machine")
         game["gpu"] = gpu
     if "dllOverrides" in body:
         game["dllOverrides"] = str(body["dllOverrides"]).strip()
@@ -574,36 +805,83 @@ def hypr_dispatch(lua: str) -> None:
     subprocess.run(["hyprctl", "dispatch", lua], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def cover_window(game: dict) -> None:
-    """Scale the game window over the whole monitor.
+def cover_note(game: dict, text: str) -> None:
+    launch_log = LOG_DIR / f"{game['id']}.launch.log"
+    try:
+        with launch_log.open("a") as handle:
+            handle.write(text + "\n")
+    except OSError:
+        pass
 
-    The game stays windowed. Hyprland fullscreens the window without asking the
-    game to change mode, so the picture is scaled instead of sitting in the corner.
+
+def window_matches(client: dict, exe_name: str, title_hint: str, pids: set[int]) -> bool:
+    title = f"{client.get('title') or ''} {client.get('initialTitle') or ''}"
+    pid = client.get("pid")
+    if isinstance(pid, int) and pid in pids:
+        return True
+    if exe_name and exe_name in title:
+        return True
+    return bool(title_hint and title_hint in title.lower())
+
+
+def cover_window(game: dict) -> None:
+    """Scale the game window over the monitor the user is looking at.
+
+    The game stays windowed underneath. Hyprland covers the monitor without
+    telling the game to switch into its own fullscreen mode, which is what
+    left the picture as a small square in the corner.
     """
     exe_name = Path(game.get("exe") or "").name
     title_hint = str(game.get("name") or "").lower()
-    for _ in range(50):
+    deadline = time.time() + 25
+    announced = False
+    while time.time() < deadline:
         time.sleep(0.4)
         pids = set(game_pids(game))
         try:
             clients = json.loads(subprocess.check_output(["hyprctl", "clients", "-j"], text=True, timeout=3))
+            monitors = json.loads(subprocess.check_output(["hyprctl", "monitors", "-j"], text=True, timeout=3))
         except (OSError, subprocess.CalledProcessError, json.JSONDecodeError):
             continue
-        for client in clients:
-            title = f"{client.get('title') or ''} {client.get('initialTitle') or ''}"
-            pid = client.get("pid")
-            if pid not in pids and exe_name not in title and title_hint not in title.lower():
-                continue
-            address = client.get("address")
-            if not address:
-                continue
-            target = f'address:{address}'
-            hypr_dispatch(f'hl.dsp.focus({{ window = "{target}" }})')
-            # internal 2 = cover the monitor, client 0 = do not tell the game to resize
-            hypr_dispatch(
-                f'hl.dsp.window.fullscreen_state({{ window = "{target}", internal = 2, client = 0, action = "set" }})'
-            )
-            return
+        client = next((item for item in clients if window_matches(item, exe_name, title_hint, pids)), None)
+        address = (client or {}).get("address")
+        if not address:
+            continue
+        monitor = next((item for item in monitors if item.get("focused")), None)
+        if monitor is None and monitors:
+            monitor = monitors[0]
+        target = f"address:{address}"
+        hypr_dispatch(f'hl.dsp.window.float({{ window = "{target}", action = "set" }})')
+        if monitor and monitor.get("name"):
+            hypr_dispatch(f'hl.dsp.window.move({{ window = "{target}", monitor = "{monitor["name"]}" }})')
+        hypr_dispatch(f'hl.dsp.focus({{ window = "{target}" }})')
+        # internal 2 covers the monitor. client 0 leaves the game windowed.
+        hypr_dispatch(
+            'hl.dsp.window.fullscreen_state({ window = "'
+            + target
+            + '", internal = 2, client = 0, action = "set", layout_aware = false })'
+        )
+        if not announced:
+            name = monitor.get("name") if monitor else "the focused monitor"
+            cover_note(game, f"Fullscreen is scaling the game over {name}.")
+            announced = True
+    if not announced:
+        cover_note(game, "Fullscreen could not find the game window.")
+
+
+def start_cover(game: dict) -> None:
+    """Run the scaler in its own process.
+
+    A thread inside this command dies as soon as the command returns, which
+    is before Proton has opened the game window.
+    """
+    subprocess.Popen(
+        [sys.executable, str(Path(__file__).resolve()), "--cover", game["id"]],
+        start_new_session=True,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
 
 
 def launch_env(game: dict) -> dict:
@@ -612,30 +890,40 @@ def launch_env(game: dict) -> dict:
     env["STEAM_COMPAT_DATA_PATH"] = str(steam_root() / "steamapps" / "compatdata" / game["id"])
     env["SteamGameId"] = game["id"]
     env["SteamAppId"] = "0"
-    env["PROTON_LOG"] = "1"
-    env["PROTON_LOG_DIR"] = str(Path.home())
+    # Proton's log turns on a wine trace that has crashed this game mid-load.
+    env.pop("PROTON_LOG", None)
+    env.pop("PROTON_LOG_DIR", None)
+    env.pop("WINEDEBUG", None)
     overrides = (game.get("dllOverrides") or "").strip()
     if overrides:
         env["WINEDLLOVERRIDES"] = overrides
     else:
         env.pop("WINEDLLOVERRIDES", None)
-    if game.get("gpu") == "nvidia":
+    for key in (
+        "DXVK_FILTER_DEVICE_NAME",
+        "__NV_PRIME_RENDER_OFFLOAD",
+        "__GLX_VENDOR_LIBRARY_NAME",
+        "__VK_LAYER_NV_optimus",
+        "VK_ICD_FILENAMES",
+    ):
+        env.pop(key, None)
+    gpu = resolve_gpu(game.get("gpu"))
+    if gpu == "nvidia":
         env["DXVK_FILTER_DEVICE_NAME"] = "NVIDIA"
         env["__NV_PRIME_RENDER_OFFLOAD"] = "1"
         env["__GLX_VENDOR_LIBRARY_NAME"] = "nvidia"
         env["__VK_LAYER_NV_optimus"] = "NVIDIA_only"
         icd = "/usr/share/vulkan/icd.d/nvidia_icd.json"
-        if Path(icd).is_file():
-            env["VK_ICD_FILENAMES"] = icd
+    elif gpu == "intel":
+        env["DXVK_FILTER_DEVICE_NAME"] = "Intel"
+        icd = "/usr/share/vulkan/icd.d/intel_icd.json"
+    elif gpu == "amd":
+        env["DXVK_FILTER_DEVICE_NAME"] = "AMD"
+        icd = "/usr/share/vulkan/icd.d/radeon_icd.json"
     else:
-        for key in (
-            "DXVK_FILTER_DEVICE_NAME",
-            "__NV_PRIME_RENDER_OFFLOAD",
-            "__GLX_VENDOR_LIBRARY_NAME",
-            "__VK_LAYER_NV_optimus",
-            "VK_ICD_FILENAMES",
-        ):
-            env.pop(key, None)
+        icd = ""
+    if icd and Path(icd).is_file():
+        env["VK_ICD_FILENAMES"] = icd
     return env
 
 
@@ -678,8 +966,7 @@ def cmd_play(body: dict) -> int:
     except OSError as exc:
         return fail(f"Could not start Proton: {exc}")
     if game.get("fullscreen") and not shutil.which("gamescope"):
-        import threading
-        threading.Thread(target=cover_window, args=(game,), daemon=True).start()
+        start_cover(game)
     save_library(library)
     mode = "fullscreen" if game.get("fullscreen") else "a window"
     return ok({"message": f"Starting {game.get('name')} in {mode} at {game.get('resolution')}", "running": True})
@@ -756,7 +1043,7 @@ def cmd_tools() -> int:
                             "id": {"type": "string"},
                             "fullscreen": {"type": "boolean"},
                             "resolution": {"type": "string"},
-                            "gpu": {"type": "string", "enum": ["nvidia", "auto"]},
+                            "gpu": {"type": "string", "enum": [item["id"] for item in available_gpus()]},
                             "dllOverrides": {"type": "string"},
                             "files": {"type": "array"},
                         },
@@ -785,6 +1072,14 @@ COMMANDS = {
 
 
 def main(argv: list[str]) -> int:
+    if argv and argv[0] == "--covers":
+        fetch_missing_covers()
+        return 0
+    if argv and argv[0] == "--cover" and len(argv) > 1:
+        game = find_game(load_library(), argv[1])
+        if game is not None and game.get("fullscreen"):
+            cover_window(game)
+        return 0
     if len(argv) < 2 or argv[0] != "api" or argv[1] not in COMMANDS:
         return fail("Use: game-manager api get|scan|add|update|play|stop|remove|log|tools")
     body: dict = {}

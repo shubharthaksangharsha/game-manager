@@ -40,8 +40,8 @@ checkout.
 
 **Play** starts the selected game. **Quit** ends it if the game window will
 not close. **Windowed** and **Fullscreen** are saved. **Fullscreen** covers
-the monitor you are using. **NVIDIA** uses the discrete GPU. **Any GPU**
-leaves the choice to the system.
+the monitor you are using. The GPU list is the cards in this machine.
+Colours follow the current Omarchy theme.
 
 A file marked missing has to be placed next to the exe before Play will
 start. **+ Add a Game** scans Downloads for other games.

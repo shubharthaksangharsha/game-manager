@@ -16,28 +16,28 @@ Item {
     signal clicked()
     implicitWidth: primary ? Style.space(168) : Style.space(108)
     implicitHeight: Style.space(40)
-    radius: 2
+    radius: root.steamRadius
     opacity: enabled ? 1 : 0.45
     color: {
-      if (play.primary) return playMouse.containsMouse ? "#6f9a16" : "#5c7e10"
-      return playMouse.containsMouse ? "#3d4450" : "#2a2f35"
+      if (play.primary) return root.steamBlue
+      return playMouse.containsMouse ? root.steamHover : root.steamCard
     }
     border.width: play.primary ? 0 : 1
-    border.color: "#3d4450"
+    border.color: root.steamLine
     Row {
       anchors.centerIn: parent
       spacing: Style.space(8)
       Text {
         visible: play.primary
         text: "▶"
-        color: "white"
+        color: play.primary ? root.steamOnAccent : root.steamText
         font.family: root.fontFamily
         font.pixelSize: Style.font.body
         anchors.verticalCenter: parent.verticalCenter
       }
       Text {
         text: play.caption
-        color: "white"
+        color: play.primary ? root.steamOnAccent : root.steamText
         font.family: root.fontFamily
         font.pixelSize: Style.font.body
         font.bold: true
@@ -67,7 +67,7 @@ Item {
       spacing: Style.space(6)
       Text {
         text: tab.caption
-        color: tab.active ? "#66c0f4" : (tabMouse.containsMouse ? "#c6d4df" : "#8f98a0")
+        color: tab.active ? root.steamBlue : (tabMouse.containsMouse ? root.steamText : root.steamMuted)
         font.family: root.fontFamily
         font.pixelSize: Style.font.bodySmall
         font.bold: true
@@ -78,13 +78,13 @@ Item {
         width: badgeText.implicitWidth + Style.space(8)
         height: Style.space(16)
         radius: height / 2
-        color: "#a55555"
+        color: root.steamUrgent
         anchors.verticalCenter: parent.verticalCenter
         Text {
           id: badgeText
           anchors.centerIn: parent
           text: tab.badge
-          color: "white"
+          color: root.steamBg
           font.family: root.fontFamily
           font.pixelSize: Style.font.caption
           font.bold: true
@@ -95,7 +95,7 @@ Item {
       anchors.bottom: parent.bottom
       width: parent.width
       height: tab.active ? 2 : 0
-      color: "#66c0f4"
+      color: root.steamBlue
     }
     MouseArea {
       id: tabMouse
@@ -112,17 +112,17 @@ Item {
     signal clicked()
     Layout.fillWidth: true
     Layout.preferredHeight: Style.space(28)
-    radius: 2
-    color: tag.active ? "#2a475e" : (tagMouse.containsMouse ? "#243447" : "#16202d")
+    radius: root.steamRadius
+    color: tag.active ? root.steamSelected : (tagMouse.containsMouse ? root.steamHover : root.steamCard)
     border.width: 1
-    border.color: tag.active ? "#66c0f4" : "#2a475e"
+    border.color: tag.active ? root.steamBlue : root.steamLine
     Text {
       anchors.centerIn: parent
       width: parent.width - Style.space(6)
       horizontalAlignment: Text.AlignHCenter
       elide: Text.ElideRight
       text: tag.caption
-      color: tag.active ? "#66c0f4" : "#8f98a0"
+      color: tag.active ? root.steamBlue : root.steamMuted
       font.family: root.fontFamily
       font.pixelSize: Style.font.bodySmall
       font.bold: tag.active
@@ -140,11 +140,18 @@ Item {
   property bool opened: false
 
   readonly property string py: Quickshell.env("HOME") + "/.config/omarchy/plugins/game.manager/game_manager.py"
-  readonly property color steamText: "#c6d4df"
-  readonly property color steamMuted: "#8f98a0"
-  readonly property color steamBlue: "#66c0f4"
-  readonly property color steamBg: "#1b2838"
-  readonly property color steamSide: "#171a21"
+  readonly property color steamText: Color.menu.text
+  readonly property color steamMuted: Util.alpha(Color.menu.text, 0.62)
+  readonly property color steamBlue: Color.accent
+  readonly property color steamBg: Color.menu.background
+  readonly property color steamSide: Util.alpha(Color.menu.text, 0.06)
+  readonly property color steamLine: Color.menu.border
+  readonly property color steamSelected: Color.menu.selectedBackground
+  readonly property color steamHover: Util.alpha(Color.accent, 0.18)
+  readonly property color steamCard: Util.alpha(Color.menu.text, 0.08)
+  readonly property color steamUrgent: Color.urgent
+  readonly property color steamOnAccent: Color.menu.background
+  readonly property int steamRadius: Style.cornerRadius
   readonly property string fontFamily: Style.font.menuFamily
   property string page: "home"
   property string filterText: ""
@@ -152,6 +159,7 @@ Item {
   property string selectedId: ""
   property var gamesRaw: []
   property var resolutions: ["1024x768"]
+  property string gpuSig: ""
   property bool protonReady: false
   property string notice: ""
   property bool noticeError: false
@@ -246,6 +254,14 @@ Item {
     root.gamesRaw = data.games || []
     root.resolutions = data.resolutions || root.resolutions
     root.protonReady = !!data.protonReady
+    var gpuList = data.gpus || []
+    var gpuSig = JSON.stringify(gpuList)
+    if (gpuSig !== root.gpuSig) {
+      root.gpuSig = gpuSig
+      gpuChoices.clear()
+      for (var g = 0; g < gpuList.length; g++)
+        gpuChoices.append({ gpuId: gpuList[g].id, gpuName: gpuList[g].name })
+    }
     var sameList = games.count === root.gamesRaw.length
     if (sameList) {
       for (var n = 0; n < root.gamesRaw.length; n++) {
@@ -256,11 +272,13 @@ Item {
       games.clear()
       for (var i = 0; i < root.gamesRaw.length; i++) {
         var game = root.gamesRaw[i]
-        games.append({ gameId: game.id, gameName: game.name, running: !!game.running })
+        games.append({ gameId: game.id, gameName: game.name, running: !!game.running, cover: game.cover || "" })
       }
     } else {
-      for (var k = 0; k < root.gamesRaw.length; k++)
+      for (var k = 0; k < root.gamesRaw.length; k++) {
         games.setProperty(k, "running", !!root.gamesRaw[k].running)
+        games.setProperty(k, "cover", root.gamesRaw[k].cover || "")
+      }
     }
     var still = false
     for (var j = 0; j < root.gamesRaw.length; j++) {
@@ -323,6 +341,7 @@ Item {
   }
 
   ListModel { id: games }
+  ListModel { id: gpuChoices }
   ListModel { id: files }
   ListModel { id: found }
 
@@ -395,7 +414,7 @@ Item {
     WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
     exclusionMode: ExclusionMode.Ignore
 
-    Rectangle { anchors.fill: parent; color: "#000000"; opacity: 0.62 }
+    Rectangle { anchors.fill: parent; color: Color.menu.scrim }
     MouseArea { anchors.fill: parent; onClicked: root.dismiss() }
 
     Rectangle {
@@ -404,8 +423,10 @@ Item {
       width: Math.min(panel.width - Style.space(64), Style.space(1560))
       height: Math.min(panel.height - Style.space(48), Style.space(960))
       color: root.steamBg
+      radius: root.steamRadius
+      clip: true
       border.width: 1
-      border.color: "#2a475e"
+      border.color: root.steamLine
 
       MouseArea { anchors.fill: parent }
       Item {
@@ -423,7 +444,7 @@ Item {
         Rectangle {
           Layout.fillWidth: true
           Layout.preferredHeight: Style.space(36)
-          color: "#171a21"
+          color: root.steamSide
           RowLayout {
             anchors.fill: parent
             anchors.leftMargin: Style.space(16)
@@ -440,7 +461,7 @@ Item {
             Item { Layout.fillWidth: true }
             Text {
               text: root.protonReady ? "Proton ready" : "Proton not found"
-              color: root.protonReady ? "#5c7e10" : "#a55555"
+              color: root.protonReady ? root.steamBlue : root.steamUrgent
               font.family: root.fontFamily
               font.pixelSize: Style.font.bodySmall
             }
@@ -448,7 +469,7 @@ Item {
               Layout.preferredWidth: Style.space(28)
               Layout.preferredHeight: Style.space(28)
               radius: 2
-              color: closeMouse.containsMouse ? "#a55555" : "transparent"
+              color: closeMouse.containsMouse ? root.steamUrgent : "transparent"
               Text {
                 anchors.centerIn: parent
                 text: "✕"
@@ -466,7 +487,7 @@ Item {
           }
         }
 
-        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: "#2a475e" }
+        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: root.steamLine }
 
         RowLayout {
           Layout.fillWidth: true
@@ -487,10 +508,10 @@ Item {
               Layout.leftMargin: Style.space(10)
               Layout.rightMargin: Style.space(10)
               Layout.topMargin: Style.space(10)
-              color: "#0e141b"
+              color: root.steamCard
               radius: 2
               border.width: 1
-              border.color: searchField.activeFocus ? root.steamBlue : "#2a475e"
+              border.color: searchField.activeFocus ? root.steamBlue : root.steamLine
               TextInput {
                 id: searchField
                 anchors.fill: parent
@@ -510,7 +531,7 @@ Item {
                 verticalAlignment: Text.AlignVCenter
                 visible: searchField.text.length === 0 && !searchField.activeFocus
                 text: "Search your library"
-                color: "#4d5c6b"
+                color: root.steamMuted
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.bodySmall
               }
@@ -530,10 +551,11 @@ Item {
                     required property string gameId
                     required property string gameName
                     required property bool running
+                    required property string cover
                     visible: root.matches(gameName)
                     width: libraryColumn.width
-                    height: visible ? Style.space(42) : 0
-                    color: gameId === root.selectedId ? "#2a475e" : (rowMouse.containsMouse ? "#1e2c3a" : "transparent")
+                    height: visible ? Style.space(52) : 0
+                    color: gameId === root.selectedId ? root.steamSelected : (rowMouse.containsMouse ? root.steamHover : "transparent")
                     Rectangle {
                       width: 3
                       height: parent.height
@@ -543,19 +565,27 @@ Item {
                       anchors.left: parent.left
                       anchors.leftMargin: Style.space(12)
                       anchors.verticalCenter: parent.verticalCenter
-                      width: Style.space(22)
-                      height: Style.space(30)
-                      radius: 1
+                      width: Style.space(28)
+                      height: Style.space(40)
+                      radius: 2
                       color: root.tint(gameName)
+                      clip: true
+                      Image {
+                        anchors.fill: parent
+                        fillMode: Image.PreserveAspectCrop
+                        asynchronous: true
+                        cache: false
+                        source: cover.length > 0 ? "file://" + cover : ""
+                      }
                     }
                     Text {
                       anchors.left: parent.left
-                      anchors.leftMargin: Style.space(42)
+                      anchors.leftMargin: Style.space(48)
                       anchors.right: runningDot.left
                       anchors.rightMargin: Style.space(8)
                       anchors.verticalCenter: parent.verticalCenter
                       text: gameName
-                      color: gameId === root.selectedId ? "white" : root.steamText
+                      color: gameId === root.selectedId ? root.steamText : root.steamMuted
                       font.family: root.fontFamily
                       font.pixelSize: Style.font.body
                       elide: Text.ElideRight
@@ -569,7 +599,7 @@ Item {
                       height: Style.space(8)
                       radius: width / 2
                       visible: running
-                      color: "#5c7e10"
+                      color: root.steamBlue
                     }
                     MouseArea {
                       id: rowMouse
@@ -604,7 +634,7 @@ Item {
                     required property string exe
                     width: libraryColumn.width
                     height: Style.space(36)
-                    color: foundMouse.containsMouse ? "#1e2c3a" : "transparent"
+                    color: foundMouse.containsMouse ? root.steamHover : "transparent"
                     Text {
                       anchors.fill: parent
                       anchors.leftMargin: Style.space(12)
@@ -627,12 +657,12 @@ Item {
               }
             }
 
-            Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: "#2a475e" }
+            Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: root.steamLine }
 
             Text {
               Layout.leftMargin: Style.space(12)
               text: root.busy && root.pending === "scan" ? "Scanning…" : "+ Add a Game"
-              color: addMouse.containsMouse ? "white" : root.steamBlue
+              color: addMouse.containsMouse ? root.steamText : root.steamBlue
               font.family: root.fontFamily
               font.pixelSize: Style.font.bodySmall
               font.bold: true
@@ -651,10 +681,10 @@ Item {
               Layout.leftMargin: Style.space(10)
               Layout.rightMargin: Style.space(10)
               Layout.bottomMargin: Style.space(10)
-              color: "#0e141b"
+              color: root.steamCard
               radius: 2
               border.width: 1
-              border.color: "#2a475e"
+              border.color: root.steamLine
               TextInput {
                 id: pathField
                 anchors.fill: parent
@@ -674,7 +704,7 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
                 visible: pathField.text.length === 0 && !pathField.activeFocus
                 text: "Paste an .exe path"
-                color: "#4d5c6b"
+                color: root.steamMuted
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.bodySmall
               }
@@ -683,7 +713,7 @@ Item {
                 anchors.rightMargin: Style.space(8)
                 anchors.verticalCenter: parent.verticalCenter
                 text: "Add"
-                color: pathField.text.length > 0 ? root.steamBlue : "#4d5c6b"
+                color: pathField.text.length > 0 ? root.steamBlue : root.steamMuted
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.bodySmall
                 font.bold: true
@@ -700,7 +730,7 @@ Item {
             }
           }
 
-          Rectangle { Layout.preferredWidth: 1; Layout.fillHeight: true; color: "#0e141b" }
+          Rectangle { Layout.preferredWidth: 1; Layout.fillHeight: true; color: root.steamCard }
 
           ColumnLayout {
             Layout.fillWidth: true
@@ -710,12 +740,27 @@ Item {
 
             Rectangle {
               Layout.fillWidth: true
-              Layout.preferredHeight: Style.space(220)
-              gradient: Gradient {
-                orientation: Gradient.Horizontal
-                GradientStop { position: 0.0; color: root.tint(root.current() ? root.current().name : "") }
-                GradientStop { position: 0.42; color: "#1b2838" }
-                GradientStop { position: 1.0; color: "#1b2838" }
+              Layout.preferredHeight: Style.space(260)
+              color: root.steamBg
+              clip: true
+              Image {
+                anchors.fill: parent
+                asynchronous: true
+                fillMode: Image.PreserveAspectCrop
+                source: {
+                  var game = root.current()
+                  return game && game.cover ? "file://" + game.cover : ""
+                }
+              }
+              Rectangle {
+                anchors.fill: parent
+                gradient: Gradient {
+                  orientation: Gradient.Horizontal
+                  GradientStop { position: 0.0; color: root.tint(root.current() ? root.current().name : "") }
+                  GradientStop { position: 0.28; color: "transparent" }
+                  GradientStop { position: 0.72; color: root.steamBg }
+                  GradientStop { position: 1.0; color: root.steamBg }
+                }
               }
               Column {
                 anchors.left: parent.left
@@ -734,7 +779,7 @@ Item {
                 Text {
                   width: parent.width
                   text: root.current() ? root.current().name : ""
-                  color: "white"
+                  color: root.steamText
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.displayLarge
                   font.bold: true
@@ -767,8 +812,7 @@ Item {
                   var game = root.current()
                   if (!game) return ""
                   var mode = game.fullscreen ? "Fullscreen" : "Windowed"
-                  var gpu = game.gpu === "nvidia" ? "NVIDIA" : "Any GPU"
-                  return mode + "  ·  " + game.resolution + "  ·  " + gpu
+                  return mode + "  ·  " + game.resolution
                 }
                 color: root.steamMuted
                 font.family: root.fontFamily
@@ -805,7 +849,7 @@ Item {
               Item { Layout.fillWidth: true }
               Text {
                 text: "Remove"
-                color: removeMouse.containsMouse ? "#d2a8a8" : root.steamMuted
+                color: removeMouse.containsMouse ? root.steamUrgent : root.steamMuted
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.bodySmall
                 MouseArea {
@@ -822,7 +866,7 @@ Item {
               Layout.leftMargin: Style.space(22)
               Layout.rightMargin: Style.space(22)
               Layout.preferredHeight: 1
-              color: "#2a475e"
+              color: root.steamLine
             }
 
             Item {
@@ -850,7 +894,7 @@ Item {
                   Text {
                     width: parent.width
                     text: root.current() ? root.current().folder : ""
-                    color: "#4d5c6b"
+                    color: root.steamMuted
                     font.family: root.fontFamily
                     font.pixelSize: Style.font.bodySmall
                     elide: Text.ElideMiddle
@@ -860,9 +904,9 @@ Item {
                     height: missingColumn.implicitHeight + Style.space(20)
                     visible: root.missingCount() > 0
                     radius: 2
-                    color: "#3d2020"
+                    color: root.steamCard
                     border.width: 1
-                    border.color: "#a55555"
+                    border.color: root.steamUrgent
                     Column {
                       id: missingColumn
                       anchors.left: parent.left
@@ -872,7 +916,7 @@ Item {
                       spacing: Style.space(4)
                       Text {
                         text: "REQUIRED BEFORE PLAY"
-                        color: "#e08a8a"
+                        color: root.steamUrgent
                         font.family: root.fontFamily
                         font.pixelSize: Style.font.caption
                         font.bold: true
@@ -898,7 +942,7 @@ Item {
                   Text {
                     visible: root.missingCount() === 0 && files.count > 0
                     text: "All required files are next to the game."
-                    color: "#5c7e10"
+                    color: root.steamBlue
                     font.family: root.fontFamily
                     font.pixelSize: Style.font.body
                   }
@@ -924,7 +968,7 @@ Item {
                   }
                   GridLayout {
                     width: parent.width
-                    columns: 4
+                    columns: 2
                     columnSpacing: Style.space(6)
                     rowSpacing: Style.space(6)
                     Tag {
@@ -936,16 +980,6 @@ Item {
                       caption: "Fullscreen"
                       active: root.current() && !!root.current().fullscreen
                       onClicked: root.update({ fullscreen: true, dllOverrides: dllField.text })
-                    }
-                    Tag {
-                      caption: "NVIDIA"
-                      active: root.current() && root.current().gpu === "nvidia"
-                      onClicked: root.update({ gpu: "nvidia", dllOverrides: dllField.text })
-                    }
-                    Tag {
-                      caption: "Any GPU"
-                      active: root.current() && root.current().gpu === "auto"
-                      onClicked: root.update({ gpu: "auto", dllOverrides: dllField.text })
                     }
                   }
                   Text {
@@ -972,6 +1006,30 @@ Item {
                     }
                   }
                   Text {
+                    text: "GPU"
+                    color: root.steamMuted
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption
+                    font.bold: true
+                    font.letterSpacing: 1
+                  }
+                  GridLayout {
+                    width: parent.width
+                    columns: 2
+                    columnSpacing: Style.space(6)
+                    rowSpacing: Style.space(6)
+                    Repeater {
+                      model: gpuChoices
+                      Tag {
+                        required property string gpuId
+                        required property string gpuName
+                        caption: gpuName
+                        active: root.current() && root.current().gpu === gpuId
+                        onClicked: root.update({ gpu: gpuId, dllOverrides: dllField.text })
+                      }
+                    }
+                  }
+                  Text {
                     text: "PROTON DLL OVERRIDES"
                     color: root.steamMuted
                     font.family: root.fontFamily
@@ -983,9 +1041,9 @@ Item {
                     width: parent.width
                     height: Style.space(32)
                     radius: 2
-                    color: "#0e141b"
+                    color: root.steamCard
                     border.width: 1
-                    border.color: dllField.activeFocus ? root.steamBlue : "#2a475e"
+                    border.color: dllField.activeFocus ? root.steamBlue : root.steamLine
                     TextInput {
                       id: dllField
                       anchors.fill: parent
@@ -1031,11 +1089,11 @@ Item {
                         width: fileColumn.width
                         height: Style.space(44)
                         radius: 2
-                        color: "#16202d"
+                        color: root.steamCard
                         Rectangle {
                           width: 3
                           height: parent.height
-                          color: ok ? "#5c7e10" : "#a55555"
+                          color: ok ? root.steamBlue : root.steamUrgent
                         }
                         Column {
                           anchors.left: parent.left
@@ -1047,7 +1105,7 @@ Item {
                           Text {
                             width: parent.width
                             text: (ok ? "Present" : "Missing") + "   " + fileName
-                            color: ok ? root.steamText : "#e08a8a"
+                            color: ok ? root.steamText : root.steamUrgent
                             font.family: root.fontFamily
                             font.pixelSize: Style.font.body
                             elide: Text.ElideRight
@@ -1073,9 +1131,9 @@ Item {
                     Layout.fillWidth: true
                     Layout.preferredHeight: Style.space(32)
                     radius: 2
-                    color: "#0e141b"
+                    color: root.steamCard
                     border.width: 1
-                    border.color: "#2a475e"
+                    border.color: root.steamLine
                     TextInput {
                       id: fileField
                       anchors.fill: parent
@@ -1094,7 +1152,7 @@ Item {
                       anchors.verticalCenter: parent.verticalCenter
                       visible: fileField.text.length === 0 && !fileField.activeFocus
                       text: "Add a file the game needs, like d3dx9_27.dll"
-                      color: "#4d5c6b"
+                      color: root.steamMuted
                       font.family: root.fontFamily
                       font.pixelSize: Style.font.bodySmall
                     }
@@ -1119,9 +1177,9 @@ Item {
                   Layout.fillWidth: true
                   Layout.fillHeight: true
                   radius: 2
-                  color: "#0e141b"
+                  color: root.steamCard
                   border.width: 1
-                  border.color: "#2a475e"
+                  border.color: root.steamLine
                   clip: true
                   Flickable {
                     id: logFlick
@@ -1134,7 +1192,7 @@ Item {
                       id: logView
                       width: logFlick.width
                       wrapMode: Text.WordWrap
-                      color: "#acb2b8"
+                      color: root.steamMuted
                       font.family: Style.font.family
                       font.pixelSize: Style.font.bodySmall
                       text: ""
@@ -1168,7 +1226,7 @@ Item {
               visible: root.notice !== ""
               wrapMode: Text.WordWrap
               text: root.notice
-              color: root.noticeError ? "#e08a8a" : root.steamBlue
+              color: root.noticeError ? root.steamUrgent : root.steamBlue
               font.family: root.fontFamily
               font.pixelSize: Style.font.bodySmall
             }
