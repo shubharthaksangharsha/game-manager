@@ -1,7 +1,7 @@
 """Store, downloads, and file checks for Game Manager.
 
-The catalog is the Windows section of oldgamesdownload.com. Files come from the
-MediaFire mirror the site lists for each download. DirectX helper DLLs that a
+The catalog is a public archive of classic Windows games. Its downloads are
+highly compressed editions served from MediaFire. DirectX helper DLLs that a
 game expects are taken from Microsoft's DirectX June 2010 redistributable.
 """
 
@@ -33,6 +33,9 @@ SYNC_PATH = CONFIG_DIR / "store-sync.json"
 REDIST_DIR = CONFIG_DIR / "redist"
 
 SITE = "https://oldgamesdownload.com"
+# Every game in this catalog is a repacked, highly compressed edition. A second
+# source with full editions would add its own entry here.
+SOURCE = {"id": "classic", "name": "Classic PC", "edition": "compressed", "editionLabel": "Highly compressed"}
 WINDOWS_PLATFORM = 6056
 DETAIL_VERSION = 2
 USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130 Safari/537.36"

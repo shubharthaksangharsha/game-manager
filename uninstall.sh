@@ -24,4 +24,10 @@ path.write_text(text)
 PY
 fi
 
+BINDINGS="${XDG_CONFIG_HOME:-$HOME/.config}/hypr/bindings.lua"
+if [[ -f $BINDINGS ]] && grep -q 'game.manager' "$BINDINGS"; then
+  sed -i '/-- Game Manager: open it from anywhere/d; /game\.manager/d' "$BINDINGS"
+  hyprctl reload >/dev/null 2>&1 || true
+fi
+
 printf 'Game Manager removed. The library in ~/.config/game-manager was kept.\n'

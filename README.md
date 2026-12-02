@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/icon.svg" width="96" alt="Game Manager icon"></p>
+
 # Game Manager
 
 [![Buy me a coffee](https://img.shields.io/badge/Donate-Buy%20me%20a%20coffee-ff5e5b?logo=kofi&logoColor=white)](https://ko-fi.com/devshubh)
@@ -18,8 +20,9 @@ to bring it up.
 - **Library** has every installed game. Click **Fullscreen** to switch to
   windowed, click the resolution to pick another one, and click the GPU to
   switch cards. Only the real GPUs in this machine are listed.
-- **Store** lists every Windows game on oldgamesdownload.com, with the cover,
-  size, year, genre, About text and screenshots. Search it or filter by genre.
+- **Store** lists 4,094 classic Windows games with the cover, size, year,
+  genre, About text and screenshots. Search it or filter by genre. These are
+  highly compressed editions and carry a **Highly compressed** tag.
 - **Install** downloads from MediaFire, resumes if the download stops, unpacks
   zip, 7z, rar and iso files, runs the setup if the game has one, and adds the
   game to the library.
