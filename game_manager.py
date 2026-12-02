@@ -28,6 +28,19 @@ import store  # noqa: E402
 CONFIG_DIR = Path.home() / ".config" / "game-manager"
 LIBRARY_PATH = CONFIG_DIR / "library.json"
 LOG_DIR = CONFIG_DIR / "logs"
+ACTIVITY_PATH = CONFIG_DIR / "activity.log"
+DEFAULT_SETTINGS = {
+    "pauseOnOpen": True,
+    "autoFix": True,
+    "deleteArchives": True,
+    "notifications": True,
+    "defaultFullscreen": False,
+    "defaultResolution": "1024x768",
+    "defaultGpu": "auto",
+    "proton": "auto",
+}
+ERROR_LINE = re.compile(r"err|fail|crash|exception|missing|not found|unhandled|warn|closed after", re.I)
+HARMLESS_LINE = re.compile(r"nvngx_update\.exe|fsync: up and running|esync: up and running", re.I)
 COVER_DIR = CONFIG_DIR / "covers"
 GAMES_DIR = store.GAMES_DIR
 GEMINI_ENV = Path.home() / ".config" / "facecam-lock" / "guard.env"
@@ -373,9 +386,24 @@ def steam_root() -> Path:
     return linked if linked.is_dir() else root
 
 
+def proton_versions() -> list[dict]:
+    found = []
+    for root in (steam_root() / "steamapps" / "common", steam_root() / "compatibilitytools.d"):
+        if root.is_dir():
+            for child in sorted(root.iterdir()):
+                if (child / "proton").is_file():
+                    found.append({"name": child.name, "path": str(child / "proton")})
+    return found
+
+
 def proton_path() -> Path | None:
+    wanted = settings().get("proton") or "auto"
+    if wanted != "auto":
+        for version in proton_versions():
+            if version["name"] == wanted:
+                return Path(version["path"])
     names = ["Proton - Experimental", "Proton - Hotfix"]
-    roots = [steam_root() / "steamapps" / "common"]
+    roots = [steam_root() / "steamapps" / "common", steam_root() / "compatibilitytools.d"]
     for root in roots:
         for name in names:
             path = root / name / "proton"
@@ -494,6 +522,56 @@ def unique_id(library: dict, name: str) -> str:
     return f"{base}-{number}"
 
 
+def settings(library: dict | None = None) -> dict:
+    stored = (library if library is not None else load_library()).get("settings") or {}
+    merged = dict(DEFAULT_SETTINGS)
+    merged.update({key: value for key, value in stored.items() if key in DEFAULT_SETTINGS})
+    return merged
+
+
+def log_event(kind: str, message: str, game_id: str = "", level: str = "info") -> None:
+    """One line per thing that happened, read by the Activity log and `api logs`."""
+    row = {"t": time.time(), "kind": kind, "game": game_id, "level": level, "message": message}
+    try:
+        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        with ACTIVITY_PATH.open("a") as handle:
+            handle.write(json.dumps(row) + "\n")
+        if ACTIVITY_PATH.stat().st_size > 1_000_000:
+            lines = ACTIVITY_PATH.read_text().splitlines()[-2000:]
+            ACTIVITY_PATH.write_text("\n".join(lines) + "\n")
+    except OSError:
+        pass
+
+
+def read_activity(game_id: str = "", limit: int = 200) -> list[dict]:
+    try:
+        lines = ACTIVITY_PATH.read_text().splitlines()
+    except OSError:
+        return []
+    rows = []
+    for line in reversed(lines):
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if game_id and row.get("game") != game_id:
+            continue
+        rows.append(row)
+        if len(rows) >= limit:
+            break
+    rows.reverse()
+    return rows
+
+
+def notify(title: str, body: str, urgent: bool = False) -> None:
+    if not settings().get("notifications") or not shutil.which("notify-send"):
+        return
+    command = ["notify-send", "-a", "Game Manager", "-i", str(Path(__file__).resolve().parent / "docs" / "icon.svg")]
+    if urgent:
+        command += ["-u", "critical"]
+    subprocess.run(command + [title, body], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
 def find_game(library: dict, game_id: str) -> dict | None:
     for game in library["games"]:
         if game.get("id") == game_id:
@@ -501,12 +579,19 @@ def find_game(library: dict, game_id: str) -> dict | None:
     return None
 
 
+_PS_CACHE: tuple[float, list[str]] = (0.0, [])
+
+
 def ps_lines() -> list[str]:
+    global _PS_CACHE
+    if time.monotonic() - _PS_CACHE[0] < 0.15:
+        return _PS_CACHE[1]
     try:
         output = subprocess.check_output(["ps", "-eo", "pid=,cmd="], text=True)
     except (OSError, subprocess.CalledProcessError):
         return []
-    return output.splitlines()
+    _PS_CACHE = (time.monotonic(), output.splitlines())
+    return _PS_CACHE[1]
 
 
 def pids_matching(needle: str, skip: tuple[str, ...] = ("game_manager.py",)) -> list[int]:
@@ -531,6 +616,28 @@ def game_pids(game: dict) -> list[int]:
 
 def is_running(game: dict) -> bool:
     return bool(game_pids(game))
+
+
+def game_paused(game: dict) -> bool:
+    for pid in game_pids(game):
+        try:
+            stat = Path(f"/proc/{pid}/stat").read_text()
+        except OSError:
+            continue
+        if stat[stat.rfind(")") + 2:].startswith("T"):
+            return True
+    return False
+
+
+def signal_game(game: dict, sig: int) -> int:
+    sent = 0
+    for pid in game_pids(game):
+        try:
+            os.kill(pid, sig)
+            sent += 1
+        except OSError:
+            pass
+    return sent
 
 
 def locate_file(folder: Path, name: str) -> Path | None:
@@ -724,6 +831,8 @@ def public_game(game: dict) -> dict:
         "playtime": int(game.get("playtime") or 0),
         "lastPlayed": float(game.get("lastPlayed") or 0),
         "health": game.get("health") or {},
+        "editionLabel": store.SOURCE["editionLabel"] if game.get("store") else "",
+        "paused": game_paused(game),
     }
 
 
@@ -755,6 +864,9 @@ def cmd_get() -> int:
             "setup": setup_status(),
             "gamesDir": str(GAMES_DIR),
             "jobs": [public_job(job) for job in store.load_jobs() if job.get("state") in store.ACTIVE_JOB_STATES],
+            "settings": settings(library),
+            "protonVersions": [version["name"] for version in proton_versions()],
+            "activity": read_activity(limit=60),
         }
     )
 
@@ -803,6 +915,7 @@ def cmd_scan() -> int:
 
 
 def fresh_game(name: str, exe: Path, game_id: str) -> dict:
+    prefs = settings()
     files = [{"name": exe.name, "required": True, "note": "The game"}]
     overrides = []
     for dll in sorted(exe.parent.glob("d3dx9_*.dll")):
@@ -823,9 +936,9 @@ def fresh_game(name: str, exe: Path, game_id: str) -> dict:
         "id": game_id,
         "name": name,
         "exe": str(exe),
-        "fullscreen": False,
-        "resolution": "1024x768",
-        "gpu": resolve_gpu("nvidia"),
+        "fullscreen": bool(prefs["defaultFullscreen"]),
+        "resolution": prefs["defaultResolution"],
+        "gpu": resolve_gpu(None if prefs["defaultGpu"] == "auto" else prefs["defaultGpu"]),
         "dllOverrides": ",".join(overrides),
         "config": config,
         "files": files,
@@ -1017,6 +1130,9 @@ def store_item(entry: dict, installed: dict, jobs: dict) -> dict:
         "installed": installed.get(entry["slug"], ""),
         "job": job.get("state") or "",
         "progress": job_progress(job),
+        "source": store.SOURCE["name"],
+        "edition": store.SOURCE["edition"],
+        "editionLabel": store.SOURCE["editionLabel"],
     }
 
 
@@ -1115,7 +1231,6 @@ def cmd_store_game(body: dict) -> int:
                 if row.get("group") not in ("main", "documents")
             ],
             "instructions": files[0]["instructions"] if files else [],
-            "page": entry.get("url") or "",
             "job": public_job(jobs.get(slug) or {}) if slug in jobs else None,
         }
     )
@@ -1188,9 +1303,12 @@ def cmd_store_sync(body: dict) -> int:
 def install_worker(slug: str, file_name: str) -> None:
     job = store.Job(slug)
     job.set(pid=os.getpid(), state="resolving", message="Finding the download", error="")
+    prefs = settings()
+    title = slug
     try:
         entry = store.catalog_entry(slug) or {}
         title = entry.get("title") or slug
+        log_event("install", f"Installing {title} ({file_name or 'default file'})")
         detail = store.game_detail(slug, entry.get("url"))
         files = store.installable(detail)
         chosen = next((row for row in files if row["name"] == file_name), files[0] if files else None)
@@ -1231,16 +1349,23 @@ def install_worker(slug: str, file_name: str) -> None:
         job.set(state="fixing", message="Checking the files the game needs", gameId=game_id)
         if not cover_path(game_id).is_file():
             save_cover(game_id, detail.get("cover") or entry.get("cover") or "")
-        report = run_doctor(game_id, fix=True)
-        archive.unlink(missing_ok=True)
+        report = run_doctor(game_id, fix=bool(prefs["autoFix"]))
+        if prefs["deleteArchives"]:
+            archive.unlink(missing_ok=True)
         note = f"{title} is ready to play."
         if report.get("fixed"):
             note += " Added " + ", ".join(report["fixed"]) + "."
         job.set(state="done", message=note, progress=1, finished=time.time())
+        log_event("install", note, game_id)
+        notify("Ready to play", note)
     except store.InstallError as exc:
         job.set(state="error", message=str(exc), speed=0)
+        log_event("install", f"{title}: {exc}", level="error")
+        notify("Install failed", f"{title}: {exc}", urgent=True)
     except Exception as exc:  # noqa: BLE001 - the job file is the only place the UI can see this
         job.set(state="error", message=f"Install failed: {exc}", speed=0)
+        log_event("install", f"{title}: install failed: {exc}", level="error")
+        notify("Install failed", f"{title}: {exc}", urgent=True)
 
 
 def run_setup(setup: Path, game_id: str) -> Path | None:
@@ -1355,6 +1480,10 @@ def run_doctor(game_id: str, fix: bool) -> dict:
         "crash": hints["crash"][-1] if hints["crash"] else "",
     }
     save_library(library)
+    if fixed:
+        log_event("doctor", "Fixed " + ", ".join(fixed), game_id)
+    for problem in problems:
+        log_event("doctor", problem, game_id, "warn")
     return game["health"]
 
 
@@ -1493,15 +1622,21 @@ def watch_game(game_id: str) -> None:
     if game is None:
         return
     if seen and (elapsed > 20 or time.time() - float(game.get("quitAt") or 0) < 30):
-        game["playtime"] = int(game.get("playtime") or 0) + int(elapsed)
+        played = max(0, int(elapsed - float(game.get("pausedFor") or 0)))
+        game["playtime"] = int(game.get("playtime") or 0) + played
+        game["pausedAt"] = 0
         save_library(library)
+        log_event("session", f"Played {game.get('name')} for {played // 60} min {played % 60} s", game_id)
         return
-    report = run_doctor(game_id, fix=True)
+    report = run_doctor(game_id, fix=bool(settings(library)["autoFix"]))
     if report.get("fixed"):
-        cover_note(game, f"The game closed after {int(elapsed)}s. Added {', '.join(report['fixed'])}. Press Play again.")
+        text = f"The game closed after {int(elapsed)}s. Added {', '.join(report['fixed'])}. Press Play again."
     else:
         reason = report.get("crash") or (report.get("problems") or ["Open the Log tab for the reason."])[0]
-        cover_note(game, f"The game closed after {int(elapsed)}s. {reason}")
+        text = f"The game closed after {int(elapsed)}s. {reason}"
+    cover_note(game, text)
+    log_event("crash", text, game_id, "error")
+    notify(f"{game.get('name')} closed", text, urgent=True)
 
 
 def start_cover(game: dict) -> None:
@@ -1608,8 +1743,11 @@ def cmd_play(body: dict) -> int:
         start_cover(game)
     self_command("--watch", game["id"])
     game["lastPlayed"] = time.time()
+    game["pausedFor"] = 0
+    game["pausedAt"] = 0
     save_library(library)
     mode = "fullscreen" if game.get("fullscreen") else "a window"
+    log_event("launch", f"Started {game.get('name')} in {mode} at {game.get('resolution')} on {resolve_gpu(game.get('gpu'))} with {proton.parent.name}", game["id"])
     return ok({"message": f"Starting {game.get('name')} in {mode} at {game.get('resolution')}", "running": True})
 
 
@@ -1623,6 +1761,8 @@ def cmd_stop(body: dict) -> int:
         return ok({"message": f"{game.get('name')} is not running", "running": False})
     game["quitAt"] = time.time()
     save_library(library)
+    signal_game(game, signal.SIGCONT)
+    log_event("stop", f"Quit {game.get('name')}", game["id"])
     for pid in pids:
         try:
             os.kill(pid, signal.SIGTERM)
@@ -1647,6 +1787,208 @@ def cmd_stop(body: dict) -> int:
     return ok({"message": f"Closed {game.get('name')}", "running": False})
 
 
+def targets(library: dict, body: dict) -> list[dict]:
+    game_id = str(body.get("id") or "")
+    if game_id:
+        game = find_game(library, game_id)
+        return [game] if game is not None else []
+    return [game for game in library["games"] if is_running(game)]
+
+
+def cmd_pause(body: dict) -> int:
+    library = load_library()
+    games = [game for game in targets(library, body) if is_running(game)]
+    if not games:
+        return ok({"message": "No game is running", "paused": False, "games": []})
+    names = []
+    for game in games:
+        if game_paused(game):
+            continue
+        signal_game(game, signal.SIGSTOP)
+        game["pausedAt"] = time.time()
+        names.append(game.get("name"))
+        log_event("pause", f"Paused {game.get('name')}", game["id"])
+    save_library(library)
+    return ok({"message": "Paused " + ", ".join(names) if names else "Already paused", "paused": True, "games": names})
+
+
+def resume_games(library: dict, games: list[dict]) -> list[str]:
+    names = []
+    for game in games:
+        if not game_paused(game):
+            continue
+        signal_game(game, signal.SIGCONT)
+        started = float(game.get("pausedAt") or 0)
+        if started:
+            game["pausedFor"] = float(game.get("pausedFor") or 0) + max(0.0, time.time() - started)
+        game["pausedAt"] = 0
+        names.append(game.get("name"))
+        log_event("resume", f"Resumed {game.get('name')}", game["id"])
+    save_library(library)
+    return names
+
+
+def focus_game(game: dict) -> None:
+    pids = set(game_pids(game))
+    try:
+        clients = json.loads(subprocess.check_output(["hyprctl", "clients", "-j"], text=True, timeout=3))
+    except (OSError, subprocess.CalledProcessError, json.JSONDecodeError):
+        return
+    exe_name = Path(game.get("exe") or "").name
+    client = next((item for item in clients if window_matches(item, exe_name, str(game.get("name") or "").lower(), pids)), None)
+    if client and client.get("address"):
+        hypr_dispatch(f'hl.dsp.focus({{ window = "address:{client["address"]}" }})')
+
+
+def cmd_resume(body: dict) -> int:
+    library = load_library()
+    games = [game for game in targets(library, body) if is_running(game)]
+    names = resume_games(library, games)
+    if body.get("focus", True) and games:
+        focus_game(games[0])
+    return ok({"message": "Resumed " + ", ".join(names) if names else "Nothing was paused", "paused": False, "games": names})
+
+
+def cmd_kill(body: dict) -> int:
+    library = load_library()
+    game = find_game(library, str(body.get("id") or ""))
+    if game is None:
+        return fail("That game is not in the library")
+    game["quitAt"] = time.time()
+    save_library(library)
+    signal_game(game, signal.SIGCONT)
+    killed = signal_game(game, signal.SIGKILL)
+    proton = proton_path()
+    wineserver = proton.parent / "files" / "bin" / "wineserver" if proton else None
+    prefix = steam_root() / "steamapps" / "compatdata" / game["id"] / "pfx"
+    if wineserver and wineserver.is_file() and prefix.is_dir():
+        env = dict(os.environ, WINEPREFIX=str(prefix))
+        subprocess.run([str(wineserver), "-k"], env=env, check=False, timeout=10, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    time.sleep(0.3)
+    log_event("kill", f"Force closed {game.get('name')} ({killed} processes)", game["id"], "warn")
+    if is_running(game):
+        return fail(f"{game.get('name')} is still running")
+    return ok({"message": f"Force closed {game.get('name')}", "running": False})
+
+
+def cmd_restart(body: dict) -> int:
+    library = load_library()
+    game = find_game(library, str(body.get("id") or ""))
+    if game is None:
+        return fail("That game is not in the library")
+    if is_running(game):
+        with open(os.devnull, "w") as quiet:
+            stdout, sys.stdout = sys.stdout, quiet
+            try:
+                cmd_kill({"id": game["id"]})
+            finally:
+                sys.stdout = stdout
+        time.sleep(1)
+    return cmd_play({"id": game["id"]})
+
+
+def cmd_status(body: dict) -> int:
+    library = load_library()
+    running = []
+    for game in library["games"]:
+        pids = game_pids(game)
+        if not pids:
+            continue
+        paused = game_paused(game)
+        session = time.time() - float(game.get("lastPlayed") or time.time()) - float(game.get("pausedFor") or 0)
+        if paused and game.get("pausedAt"):
+            session -= time.time() - float(game["pausedAt"])
+        running.append({"id": game["id"], "name": game.get("name"), "paused": paused, "pids": pids, "session": max(0, int(session))})
+    return ok(
+        {
+            "running": running,
+            "protonReady": proton_path() is not None,
+            "jobs": [public_job(job) for job in store.load_jobs() if job.get("state") in store.ACTIVE_JOB_STATES],
+        }
+    )
+
+
+def cmd_settings(body: dict) -> int:
+    library = load_library()
+    current = settings(library)
+    changes = body.get("set") or {}
+    if not isinstance(changes, dict):
+        return fail("set must be an object")
+    for key, value in changes.items():
+        if key not in DEFAULT_SETTINGS:
+            return fail(f"Unknown setting: {key}")
+        if isinstance(DEFAULT_SETTINGS[key], bool) and not isinstance(value, bool):
+            return fail(f"{key} must be true or false")
+        if key == "defaultResolution" and value not in RESOLUTIONS:
+            return fail("Pick one of: " + ", ".join(RESOLUTIONS))
+        if key == "defaultGpu" and value != "auto" and value not in [gpu["id"] for gpu in available_gpus()]:
+            return fail("That GPU is not in this machine")
+        if key == "proton" and value != "auto" and value not in [version["name"] for version in proton_versions()]:
+            return fail("That Proton version is not installed")
+        current[key] = value
+    if changes:
+        library["settings"] = current
+        save_library(library)
+        log_event("settings", "Changed " + ", ".join(f"{key} to {value}" for key, value in changes.items()))
+    return ok(
+        {
+            "message": "Saved" if changes else "",
+            "settings": current,
+            "options": {
+                "resolutions": RESOLUTIONS,
+                "gpus": [{"id": "auto", "name": "Automatic"}] + available_gpus(),
+                "proton": ["auto"] + [version["name"] for version in proton_versions()],
+            },
+        }
+    )
+
+
+def cmd_logs(body: dict) -> int:
+    kind = str(body.get("kind") or "activity")
+    game_id = str(body.get("id") or "")
+    limit = max(1, min(int(body.get("lines") or 200), 2000))
+    errors = bool(body.get("errors"))
+    if kind == "activity":
+        rows = read_activity(game_id, limit * 4 if errors else limit)
+        if errors:
+            rows = [row for row in rows if row.get("level") in ("warn", "error")]
+        lines = [
+            f"{time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(row['t']))}  {row.get('level', 'info').upper():5}  {row.get('kind', '')}: {row.get('message', '')}"
+            for row in rows[-limit:]
+        ]
+        return ok({"kind": kind, "path": str(ACTIVITY_PATH), "lines": lines, "rows": rows[-limit:]})
+    if not game_id:
+        return fail("Pass the game id for launch and proton logs")
+    path = LOG_DIR / f"{game_id}.launch.log" if kind == "launch" else Path.home() / f"steam-{game_id}.log"
+    if kind not in ("launch", "proton"):
+        return fail("Use activity, launch, or proton")
+    try:
+        with path.open("rb") as handle:
+            handle.seek(max(0, path.stat().st_size - 1_000_000))
+            lines = handle.read().decode(errors="replace").splitlines()
+    except OSError:
+        lines = []
+    if errors:
+        lines = [line for line in lines if ERROR_LINE.search(line) and not HARMLESS_LINE.search(line)]
+    return ok({"kind": kind, "path": str(path), "lines": lines[-limit:]})
+
+
+def cmd_open(body: dict) -> int:
+    what = str(body.get("what") or "game")
+    if what == "games":
+        target = GAMES_DIR
+    elif what == "logs":
+        target = LOG_DIR
+    else:
+        game = find_game(load_library(), str(body.get("id") or ""))
+        if game is None:
+            return fail("That game is not in the library")
+        target = steam_root() / "steamapps" / "compatdata" / game["id"] / "pfx" / "drive_c" if what == "prefix" else install_root(game)
+    target.mkdir(parents=True, exist_ok=True)
+    detached(["xdg-open", str(target)])
+    return ok({"message": f"Opened {target}"})
+
+
 def cmd_log(body: dict) -> int:
     library = load_library()
     game = find_game(library, str(body.get("id") or ""))
@@ -1667,7 +2009,7 @@ def cmd_tools() -> int:
     return ok(
         {
             "name": "game-manager",
-            "description": "Library of games launched with the Proton already installed by Steam. Fullscreen, resolution, required files, and logs.",
+            "description": "Game launcher for Windows games on Omarchy: store, one-click install, Proton, pause and resume, automatic fixes, and logs.",
             "tools": [
                 {"name": "list", "command": ["game-manager", "api", "get"], "input": {"type": "object"}},
                 {"name": "scan", "command": ["game-manager", "api", "scan"], "input": {"type": "object"}},
@@ -1731,6 +2073,34 @@ def cmd_tools() -> int:
                     "command": ["game-manager", "api", "setup"],
                     "input": {"type": "object", "required": ["what"], "properties": {"what": {"type": "string", "enum": ["steam", "proton", "drivers"]}}},
                 },
+                {"name": "status", "command": ["game-manager", "api", "status"], "input": {"type": "object"}},
+                {"name": "pause", "command": ["game-manager", "api", "pause"], "input": {"type": "object", "properties": {"id": {"type": "string"}}}},
+                {"name": "resume", "command": ["game-manager", "api", "resume"], "input": {"type": "object", "properties": {"id": {"type": "string"}, "focus": {"type": "boolean"}}}},
+                {"name": "kill", "command": ["game-manager", "api", "kill"], "input": {"type": "object", "required": ["id"], "properties": {"id": {"type": "string"}}}},
+                {"name": "restart", "command": ["game-manager", "api", "restart"], "input": {"type": "object", "required": ["id"], "properties": {"id": {"type": "string"}}}},
+                {
+                    "name": "settings",
+                    "command": ["game-manager", "api", "settings"],
+                    "input": {"type": "object", "properties": {"set": {"type": "object", "properties": {key: {"type": "boolean" if isinstance(value, bool) else "string"} for key, value in DEFAULT_SETTINGS.items()}}}},
+                },
+                {
+                    "name": "logs",
+                    "command": ["game-manager", "api", "logs"],
+                    "input": {
+                        "type": "object",
+                        "properties": {
+                            "kind": {"type": "string", "enum": ["activity", "launch", "proton"]},
+                            "id": {"type": "string"},
+                            "lines": {"type": "integer"},
+                            "errors": {"type": "boolean"},
+                        },
+                    },
+                },
+                {
+                    "name": "open",
+                    "command": ["game-manager", "api", "open"],
+                    "input": {"type": "object", "properties": {"what": {"type": "string", "enum": ["game", "prefix", "games", "logs"]}, "id": {"type": "string"}}},
+                },
             ],
         }
     )
@@ -1754,6 +2124,14 @@ COMMANDS = {
     "cancel": cmd_cancel,
     "store_sync": cmd_store_sync,
     "setup": cmd_setup,
+    "status": cmd_status,
+    "pause": cmd_pause,
+    "resume": cmd_resume,
+    "kill": cmd_kill,
+    "restart": cmd_restart,
+    "settings": cmd_settings,
+    "logs": cmd_logs,
+    "open": cmd_open,
 }
 
 
