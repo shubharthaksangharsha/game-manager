@@ -1,0 +1,10 @@
+#!/bin/bash
+# Open the library, or run the JSON API.
+#   game-manager
+#   game-manager api get
+#   game-manager api play '{"id":"matrix-path-of-neo"}'
+APP_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+if [[ $# -eq 0 ]]; then
+  exec omarchy-shell shell summon game.manager '{}'
+fi
+exec python3 "$APP_DIR/game_manager.py" "$@"

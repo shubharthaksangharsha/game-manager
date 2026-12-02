@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "id": "game.manager",
+  "name": "Game Manager",
+  "version": "1.0.0",
+  "author": "Shubharthak Sangharsha",
+  "license": "MIT",
+  "description": "Add games, set fullscreen and resolution, check required files, and read Proton logs.",
+  "kinds": ["overlay"],
+  "keepLoaded": true,
+  "entryPoints": {
+    "overlay": "GameManager.qml"
+  }
+}
