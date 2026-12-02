@@ -20,11 +20,23 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+# A __pycache__ folder inside the plugin directory makes the shell reload the plugin.
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import store  # noqa: E402
+
 CONFIG_DIR = Path.home() / ".config" / "game-manager"
 LIBRARY_PATH = CONFIG_DIR / "library.json"
 LOG_DIR = CONFIG_DIR / "logs"
 COVER_DIR = CONFIG_DIR / "covers"
+GAMES_DIR = store.GAMES_DIR
 GEMINI_ENV = Path.home() / ".config" / "facecam-lock" / "guard.env"
+PROTON_APP_ID = "1493710"
+LIB32_DRIVER = {
+    "nvidia": "/usr/lib32/libGLX_nvidia.so.0",
+    "intel": "/usr/lib32/libvulkan_intel.so",
+    "amd": "/usr/lib32/libvulkan_radeon.so",
+}
 
 RESOLUTIONS = [
     "640x480",
@@ -241,7 +253,31 @@ def wiki_search_image(query: str) -> str | None:
 
 
 def cover_path(game_id: str) -> Path:
+    for suffix in (".jpg", ".webp", ".png"):
+        path = COVER_DIR / f"{game_id}{suffix}"
+        if path.is_file() and path.stat().st_size > 1000:
+            return path
     return COVER_DIR / f"{game_id}.jpg"
+
+
+def save_cover(game_id: str, url: str) -> Path | None:
+    if not url:
+        return None
+    suffix = Path(urllib.parse.urlparse(url).path).suffix.lower() or ".jpg"
+    if suffix not in (".jpg", ".jpeg", ".webp", ".png"):
+        suffix = ".jpg"
+    try:
+        data, _ = store.fetch(url, timeout=20)
+    except (OSError, urllib.error.URLError, TimeoutError, ValueError):
+        return None
+    if len(data) < 1000:
+        return None
+    COVER_DIR.mkdir(parents=True, exist_ok=True)
+    destination = COVER_DIR / f"{game_id}{suffix}"
+    temporary = destination.with_suffix(".part")
+    temporary.write_bytes(data)
+    temporary.replace(destination)
+    return destination
 
 
 def fetch_cover(game: dict) -> Path | None:
@@ -270,15 +306,55 @@ def fetch_cover(game: dict) -> Path | None:
     return destination
 
 
-def fetch_missing_covers() -> None:
+def needs_metadata(game: dict) -> bool:
+    if not cover_path(game["id"]).is_file():
+        return True
+    slug = game.get("store")
+    if slug:
+        return store.cached_detail(slug) is None
+    return time.time() - float(game.get("storeChecked") or 0) > 7 * 86400
+
+
+def fetch_metadata() -> None:
+    """Find each library game in the store for its cover, About text, and screenshots."""
     for game in load_library().get("games") or []:
+        if not needs_metadata(game):
+            continue
+        slug = game.get("store")
+        if not slug:
+            entry = store.search_title(str(game.get("name") or ""))
+            library = load_library()
+            stored = find_game(library, game["id"])
+            if stored is None:
+                continue
+            stored["storeChecked"] = time.time()
+            if entry:
+                stored["store"] = slug = entry["slug"]
+            save_library(library)
+        detail = None
+        if slug:
+            try:
+                detail = store.game_detail(slug)
+            except (OSError, urllib.error.URLError, TimeoutError, ValueError):
+                detail = None
         if not cover_path(game["id"]).is_file():
-            fetch_cover(game)
+            entry = store.catalog_entry(slug) if slug else None
+            url = (detail or {}).get("cover") or (entry or {}).get("cover") or ""
+            if not save_cover(game["id"], url):
+                fetch_cover(game)
 
 
 def queue_covers() -> None:
-    missing = [game for game in load_library().get("games") or [] if not cover_path(game["id"]).is_file()]
+    missing = [game for game in load_library().get("games") or [] if needs_metadata(game)]
     if not missing:
+        return
+    marker = CONFIG_DIR / ".metadata-running"
+    try:
+        if marker.is_file() and time.time() - marker.stat().st_mtime < 120:
+            return
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text(str(time.time()))
+    except OSError:
         return
     subprocess.Popen(
         [sys.executable, str(Path(__file__).resolve()), "--covers"],
@@ -317,11 +393,20 @@ def downloads() -> Path:
     return Path.home() / "Downloads"
 
 
+def folder_name(title: str) -> str:
+    text = title.replace(":", " -").replace("/", "-")
+    text = re.sub(r'[<>"\\|?*]', "", text)
+    return re.sub(r"\s+", " ", text).strip(" .") or "Game"
+
+
 def default_library() -> dict:
-    home = Path.home()
-    matrix = downloads() / "The_Matrix_Path_of_Neo_Win_Files_EN" / "Game Files"
-    spider = downloads() / "Ultimate_Spider_Man_Win_Preinstalled_EN" / "Game Files"
-    return {
+    matrix = GAMES_DIR / "The Matrix - Path of Neo" / "Game Files"
+    spider = GAMES_DIR / "Ultimate Spider-Man" / "Game Files"
+    if not matrix.is_dir():
+        matrix = downloads() / "The_Matrix_Path_of_Neo_Win_Files_EN" / "Game Files"
+    if not spider.is_dir():
+        spider = downloads() / "Ultimate_Spider_Man_Win_Preinstalled_EN" / "Game Files"
+    library = {
         "games": [
             {
                 "id": "matrix-path-of-neo",
@@ -363,6 +448,9 @@ def default_library() -> dict:
             },
         ]
     }
+    known = {"matrix-path-of-neo": matrix, "ultimate-spider-man": spider}
+    library["games"] = [game for game in library["games"] if known[game["id"]].is_dir()]
+    return library
 
 
 def load_library() -> dict:
@@ -371,17 +459,21 @@ def load_library() -> dict:
         data = default_library()
         save_library(data)
         return data
-    try:
-        data = json.loads(LIBRARY_PATH.read_text())
-    except (OSError, json.JSONDecodeError):
-        data = default_library()
+    for attempt in range(5):
+        try:
+            data = json.loads(LIBRARY_PATH.read_text())
+            break
+        except (OSError, json.JSONDecodeError):
+            if attempt == 4:
+                raise RuntimeError(f"{LIBRARY_PATH} is damaged. Fix or delete it, then reopen Game Manager.")
+            time.sleep(0.1)
     data.setdefault("games", [])
     return data
 
 
 def save_library(data: dict) -> None:
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    temporary = LIBRARY_PATH.with_suffix(".json.tmp")
+    temporary = LIBRARY_PATH.with_suffix(f".json.{os.getpid()}.tmp")
     temporary.write_text(json.dumps(data, indent=2) + "\n")
     temporary.replace(LIBRARY_PATH)
 
@@ -529,9 +621,13 @@ def interesting_lines(path: Path, limit: int = 40) -> list[str]:
     if not path.is_file():
         return []
     try:
-        raw = path.read_text(errors="replace").splitlines()
+        # Proton logs reach tens of MB; the last 256 KB holds what matters and keeps `get` fast.
+        with path.open("rb") as handle:
+            handle.seek(max(0, path.stat().st_size - 262144))
+            raw = handle.read().decode(errors="replace").splitlines()
     except OSError:
         return []
+    wanted = re.compile("|".join(re.escape(token) for token in INTERESTING_LOG))
     chosen = []
     for line in raw:
         if "OutputDebugString" in line:
@@ -541,13 +637,37 @@ def interesting_lines(path: Path, limit: int = 40) -> list[str]:
             if text:
                 chosen.append(text)
             continue
-        if any(token in line for token in INTERESTING_LOG):
+        if wanted.search(line):
             # Drop the wine timestamp prefix when it is present.
             cleaned = re.sub(r"^\d+\.\d+:[0-9a-f:]+:", "", line).strip()
             chosen.append(cleaned or line.strip())
     if not chosen:
         chosen = [line.strip() for line in raw if line.strip() and "trace:" not in line][-limit:]
     return chosen[-limit:]
+
+
+def install_root(game: dict) -> Path:
+    """The top folder that holds the whole game, not just the folder with the exe."""
+    if game.get("installDir"):
+        return Path(game["installDir"])
+    exe = Path(game.get("exe") or "")
+    for base in (downloads(), GAMES_DIR):
+        try:
+            relative = exe.relative_to(base)
+        except ValueError:
+            continue
+        if len(relative.parts) > 1:
+            return base / relative.parts[0]
+    parent = exe.parent
+    return parent.parent if parent.name.lower() == "game files" else parent
+
+
+def in_games_dir(game: dict) -> bool:
+    try:
+        install_root(game).relative_to(GAMES_DIR)
+    except ValueError:
+        return False
+    return True
 
 
 def public_game(game: dict) -> dict:
@@ -569,16 +689,24 @@ def public_game(game: dict) -> dict:
             launch_lines = [line.strip() for line in launch_log.read_text(errors="replace").splitlines() if line.strip()][-12:]
         except OSError:
             launch_lines = []
+    detail = store.cached_detail(game["store"]) if game.get("store") else None
+    detail = detail or {}
+    entry = (store.catalog_entry(game["store"]) if game.get("store") and not detail else None) or {}
+    genres = detail.get("genres") or ", ".join(entry.get("genres") or [])
     return {
         "id": game["id"],
         "name": game.get("name") or game["id"],
         "exe": str(exe),
         "folder": str(exe.parent),
+        "installDir": str(install_root(game)),
+        "inGames": in_games_dir(game),
+        "exists": exe.is_file(),
         "running": is_running(game),
         "fullscreen": bool(game.get("fullscreen")),
         "resolution": game.get("resolution") or "1024x768",
         "resolutions": RESOLUTIONS,
         "gpu": resolve_gpu(game.get("gpu")),
+        "wined3d": bool(game.get("wined3d")),
         "cover": str(cover_path(game["id"])) if cover_path(game["id"]).is_file() else "",
         "dllOverrides": game.get("dllOverrides") or "",
         "configNote": config_note,
@@ -586,6 +714,16 @@ def public_game(game: dict) -> dict:
         "log": log_lines,
         "launchLog": launch_lines,
         "protonLog": str(proton_log),
+        "store": game.get("store") or "",
+        "about": detail.get("about") or [],
+        "screenshots": (detail.get("screenshots") or [])[:12],
+        "genres": genres,
+        "developer": detail.get("developer") or entry.get("developer") or "",
+        "publisher": detail.get("publisher") or entry.get("publisher") or "",
+        "year": detail.get("year") or entry.get("year") or "",
+        "playtime": int(game.get("playtime") or 0),
+        "lastPlayed": float(game.get("lastPlayed") or 0),
+        "health": game.get("health") or {},
     }
 
 
@@ -614,6 +752,9 @@ def cmd_get() -> int:
             "resolutions": RESOLUTIONS,
             "gpus": available_gpus(),
             "games": games,
+            "setup": setup_status(),
+            "gamesDir": str(GAMES_DIR),
+            "jobs": [public_job(job) for job in store.load_jobs() if job.get("state") in store.ACTIVE_JOB_STATES],
         }
     )
 
@@ -628,8 +769,9 @@ def cmd_scan() -> int:
     skip_dirs = {"crack", "keygen", "ereg", "nodvd", "redist"}
     skip_names = {"setup.exe", "unins000.exe", "unwise.exe", "keygen.exe"}
     found = []
-    root = downloads()
-    if root.is_dir():
+    for root in (GAMES_DIR, downloads()):
+        if not root.is_dir():
+            continue
         for dirpath, dirnames, filenames in os.walk(root):
             relative = Path(dirpath).relative_to(root)
             if len(relative.parts) > 4:
@@ -721,6 +863,17 @@ def cmd_remove(body: dict) -> int:
         return fail("Quit the game before removing it")
     library["games"] = [item for item in library["games"] if item["id"] != game["id"]]
     save_library(library)
+    if body.get("deleteFiles"):
+        root = install_root(game)
+        if not in_games_dir(game) or root == GAMES_DIR:
+            return ok({"message": f"Removed {game.get('name')}. Its files are outside {GAMES_DIR}, so they were left in place."})
+        shutil.rmtree(root, ignore_errors=True)
+        shutil.rmtree(steam_root() / "steamapps" / "compatdata" / game["id"], ignore_errors=True)
+        for path in COVER_DIR.glob(f"{game['id']}.*"):
+            path.unlink(missing_ok=True)
+        if game.get("store"):
+            (store.JOB_DIR / f"{game['store']}.json").unlink(missing_ok=True)
+        return ok({"message": f"Uninstalled {game.get('name')} and deleted {root}"})
     return ok({"message": f"Removed {game.get('name')} from the library. The files were left in place."})
 
 
@@ -746,6 +899,8 @@ def cmd_update(body: dict) -> int:
         game["gpu"] = gpu
     if "dllOverrides" in body:
         game["dllOverrides"] = str(body["dllOverrides"]).strip()
+    if "wined3d" in body:
+        game["wined3d"] = bool(body["wined3d"])
     if "files" in body:
         files = []
         for entry in body["files"]:
@@ -766,6 +921,455 @@ def cmd_update(body: dict) -> int:
     if problem:
         payload["warning"] = problem
     return ok(payload)
+
+
+def detached(args: list[str]) -> None:
+    subprocess.Popen(
+        args,
+        start_new_session=True,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+
+def self_command(*args: str) -> None:
+    detached([sys.executable, str(Path(__file__).resolve()), *args])
+
+
+def setup_status() -> dict:
+    drivers = {}
+    for gpu in available_gpus():
+        path = LIB32_DRIVER.get(gpu["id"])
+        drivers[gpu["id"]] = bool(path and Path(path).exists())
+    return {
+        "steam": shutil.which("steam") is not None,
+        "proton": proton_path() is not None,
+        "lib32": drivers,
+        "unpacker": shutil.which("bsdtar") is not None,
+    }
+
+
+def cmd_setup(body: dict) -> int:
+    what = str(body.get("what") or "")
+    terminal = shutil.which("omarchy-launch-floating-terminal-with-presentation")
+    if what in ("steam", "drivers"):
+        script = "omarchy-install-gaming-steam" if what == "steam" else "omarchy-install-gaming-gpu-lib32"
+        if not terminal or not shutil.which(script):
+            return fail(f"Run {script} in a terminal. This system does not have the Omarchy helper.")
+        detached([terminal, script])
+        return ok({"message": "A terminal opened. Type your password there to finish."})
+    if what == "proton":
+        if not shutil.which("steam"):
+            return fail("Install Steam first")
+        detached(["steam", f"steam://install/{PROTON_APP_ID}"])
+        return ok({"message": "Steam is installing Proton Experimental. Press Install in the Steam window if it asks."})
+    return fail("Use steam, proton, or drivers")
+
+
+def cmd_move(body: dict) -> int:
+    library = load_library()
+    game = find_game(library, str(body.get("id") or ""))
+    if game is None:
+        return fail("That game is not in the library")
+    if is_running(game):
+        return fail("Quit the game before moving it")
+    if in_games_dir(game):
+        return ok({"message": f"{game.get('name')} is already in {GAMES_DIR}"})
+    source = install_root(game)
+    if not source.is_dir() or source in (Path.home(), downloads()):
+        return fail(f"Could not find the game folder for {game.get('name')}")
+    target = GAMES_DIR / folder_name(str(game.get("name") or source.name))
+    if target.exists():
+        return fail(f"{target} already exists")
+    GAMES_DIR.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(source), str(target))
+
+    def moved(value: str) -> str:
+        try:
+            return str(target / Path(value).relative_to(source))
+        except ValueError:
+            return value
+
+    game["exe"] = moved(str(game.get("exe") or ""))
+    config = game.get("config") or {}
+    if config.get("path"):
+        config["path"] = moved(str(config["path"]))
+    game["installDir"] = str(target)
+    save_library(library)
+    return ok({"message": f"Moved {game.get('name')} to {target}", "game": public_game(game)})
+
+
+def store_item(entry: dict, installed: dict, jobs: dict) -> dict:
+    detail = store.cached_detail(entry["slug"]) or {}
+    job = jobs.get(entry["slug"]) or {}
+    return {
+        "slug": entry["slug"],
+        "title": entry["title"],
+        "cover": entry.get("cover") or detail.get("cover") or "",
+        "year": entry.get("year") or "",
+        "genres": ", ".join(entry.get("genres") or []),
+        "developer": entry.get("developer") or "",
+        "size": detail.get("size") or "",
+        "bytes": detail.get("bytes") or 0,
+        "purchase": bool(detail.get("purchase")),
+        "known": bool(detail),
+        "installed": installed.get(entry["slug"], ""),
+        "job": job.get("state") or "",
+        "progress": job_progress(job),
+    }
+
+
+def job_progress(job: dict) -> float:
+    if job.get("state") == "downloading" and job.get("total"):
+        return min(1.0, float(job.get("received") or 0) / float(job["total"]))
+    if job.get("state") == "installing":
+        return float(job.get("progress") or 0)
+    return 0.0
+
+
+def public_job(job: dict) -> dict:
+    return {
+        "slug": job.get("slug") or "",
+        "title": job.get("title") or job.get("slug") or "",
+        "state": job.get("state") or "",
+        "message": job.get("message") or "",
+        "received": int(job.get("received") or 0),
+        "total": int(job.get("total") or 0),
+        "speed": float(job.get("speed") or 0),
+        "progress": job_progress(job),
+        "gameId": job.get("gameId") or "",
+        "cover": job.get("cover") or "",
+        "updated": float(job.get("updated") or 0),
+    }
+
+
+def cmd_store(body: dict) -> int:
+    catalog = store.load_catalog()
+    sync = store.sync_state()
+    if not catalog and not store.sync_running():
+        self_command("--sync-store")
+        sync = {"phase": "list", "done": 0, "total": 0}
+    query = re.sub(r"[^a-z0-9]+", " ", str(body.get("query") or "").lower()).strip()
+    genre = str(body.get("genre") or "")
+    offset = max(0, int(body.get("offset") or 0))
+    limit = max(1, min(240, int(body.get("limit") or 120)))
+    library = load_library()
+    installed = {game["store"]: game["id"] for game in library["games"] if game.get("store")}
+    jobs = {job["slug"]: job for job in store.load_jobs()}
+    matches = []
+    for entry in catalog:
+        if genre and genre not in (entry.get("genres") or []):
+            continue
+        if query:
+            name = re.sub(r"[^a-z0-9]+", " ", entry["title"].lower())
+            if not all(word in name for word in query.split()):
+                continue
+        matches.append(entry)
+    if query:
+        matches.sort(key=lambda entry: (not entry["title"].lower().startswith(query), entry["title"].lower()))
+    elif body.get("featured"):
+        import random
+
+        picker = random.Random(time.strftime("%Y-%m-%d") + genre)
+        pool = [entry for entry in matches if entry.get("cover")]
+        sample = picker.sample(pool, min(len(pool), limit * 3))
+        matches = [entry for entry in sample if not (store.cached_detail(entry["slug"]) or {}).get("purchase")]
+    genres = sorted({name for entry in catalog for name in entry.get("genres") or []})
+    return ok(
+        {
+            "total": len(matches),
+            "catalogSize": len(catalog),
+            "items": [store_item(entry, installed, jobs) for entry in matches[offset : offset + limit]],
+            "genres": genres,
+            "sync": {key: sync.get(key) for key in ("phase", "done", "total")},
+            "jobs": [public_job(job) for job in jobs.values()],
+        }
+    )
+
+
+def cmd_store_game(body: dict) -> int:
+    slug = str(body.get("slug") or "")
+    entry = store.catalog_entry(slug)
+    if entry is None:
+        return fail("That game is not in the store catalog")
+    try:
+        detail = store.game_detail(slug, entry.get("url"), refresh=bool(body.get("refresh")))
+    except (OSError, urllib.error.URLError, TimeoutError, ValueError) as exc:
+        return fail(f"Could not load the store page: {exc}")
+    library = load_library()
+    installed = {game["store"]: game["id"] for game in library["games"] if game.get("store")}
+    jobs = {job["slug"]: job for job in store.load_jobs()}
+    item = store_item(entry, installed, jobs)
+    files = store.installable(detail)
+    item.update(
+        {
+            "about": detail.get("about") or [],
+            "screenshots": (detail.get("screenshots") or [])[:12],
+            "publisher": detail.get("publisher") or entry.get("publisher") or "",
+            "status": entry.get("status") or "",
+            "files": [{"name": row["name"], "size": row["size"], "lang": ", ".join(row["lang"])} for row in files],
+            "extras": [
+                {"name": row["name"], "size": row["size"], "kind": row["groupTitle"] or row["group"]}
+                for row in detail.get("files") or []
+                if row.get("group") not in ("main", "documents")
+            ],
+            "instructions": files[0]["instructions"] if files else [],
+            "page": entry.get("url") or "",
+            "job": public_job(jobs.get(slug) or {}) if slug in jobs else None,
+        }
+    )
+    return ok({"game": item})
+
+
+def cmd_install(body: dict) -> int:
+    slug = str(body.get("slug") or "")
+    entry = store.catalog_entry(slug)
+    if entry is None:
+        return fail("That game is not in the store catalog")
+    library = load_library()
+    for game in library["games"]:
+        if game.get("store") == slug and Path(game.get("exe") or "").is_file():
+            return ok({"message": f"{entry['title']} is already installed", "gameId": game["id"]})
+    for job in store.load_jobs():
+        if job.get("slug") == slug and job.get("state") in store.ACTIVE_JOB_STATES:
+            return ok({"message": f"{entry['title']} is already downloading"})
+    if not shutil.which("bsdtar"):
+        return fail("bsdtar is missing. Install libarchive to unpack games.")
+    try:
+        detail = store.game_detail(slug, entry.get("url"))
+    except (OSError, urllib.error.URLError, TimeoutError, ValueError) as exc:
+        return fail(f"Could not load the store page: {exc}")
+    files = store.installable(detail)
+    if not files:
+        if detail.get("purchase"):
+            return fail(f"{entry['title']} is still sold, so the site has no download for it")
+        return fail(f"{entry['title']} has no Windows download")
+    wanted = str(body.get("file") or "")
+    chosen = next((row for row in files if row["name"] == wanted), files[0])
+    job = store.Job(slug)
+    job.data = {"slug": slug}
+    job.set(
+        state="queued",
+        title=entry["title"],
+        file=chosen["name"],
+        total=chosen.get("bytes") or 0,
+        received=0,
+        message="Starting",
+        cover=entry.get("cover") or "",
+    )
+    self_command("--install", slug, chosen["name"])
+    return ok({"message": f"Downloading {entry['title']} ({chosen['size']})"})
+
+
+def cmd_cancel(body: dict) -> int:
+    slug = str(body.get("slug") or "")
+    job = store.Job(slug)
+    pid = job.data.get("pid")
+    if pid and store.alive(pid):
+        try:
+            os.killpg(int(pid), signal.SIGTERM)
+        except OSError:
+            pass
+    if body.get("forget"):
+        job.path.unlink(missing_ok=True)
+        return ok({"message": "Removed from downloads"})
+    job.set(state="cancelled", message="Paused. Press Install to resume.", speed=0)
+    return ok({"message": "Download paused"})
+
+
+def cmd_store_sync(body: dict) -> int:
+    if store.sync_running():
+        return ok({"message": "The store is already refreshing"})
+    self_command("--sync-store")
+    return ok({"message": "Refreshing the store"})
+
+
+def install_worker(slug: str, file_name: str) -> None:
+    job = store.Job(slug)
+    job.set(pid=os.getpid(), state="resolving", message="Finding the download", error="")
+    try:
+        entry = store.catalog_entry(slug) or {}
+        title = entry.get("title") or slug
+        detail = store.game_detail(slug, entry.get("url"))
+        files = store.installable(detail)
+        chosen = next((row for row in files if row["name"] == file_name), files[0] if files else None)
+        if chosen is None:
+            raise store.InstallError("This game has no Windows download")
+        links = store.mirror_links(chosen["url"])
+        if not links.get("mediafire"):
+            raise store.InstallError("This file only has a MEGA mirror, which the installer cannot download yet.")
+        archive = store.DOWNLOAD_DIR / chosen["name"]
+        if not archive.is_file():
+            job.set(state="downloading", message="Downloading", total=chosen.get("bytes") or 0)
+            store.download(lambda: store.mediafire_direct(links["mediafire"]), archive, job, chosen.get("bytes") or 0)
+        job.set(state="installing", message="Unpacking", progress=0, speed=0)
+        target = store.extract(archive, GAMES_DIR / folder_name(title), job)
+        steps = []
+        for row in files:
+            steps += row.get("instructions") or []
+        kind, exe = store.find_exe(target, steps)
+        if kind == "none":
+            disc = store.unpack_disc(target)
+            if disc is not None:
+                kind, exe = store.find_exe(disc, steps)
+        library = load_library()
+        game_id = unique_id(library, title)
+        if kind == "setup" and exe is not None:
+            job.set(state="setup", message="Finish the installer window. Keep the folder it suggests.")
+            exe = run_setup(exe, game_id)
+            if exe is None:
+                raise store.InstallError("The installer closed without installing a game .exe")
+        if exe is None:
+            raise store.InstallError("Could not find the game's .exe in the download")
+        library = load_library()
+        game = fresh_game(title, exe, game_id)
+        game["store"] = slug
+        game["installDir"] = str(target)
+        library["games"].append(game)
+        save_library(library)
+        job.set(state="fixing", message="Checking the files the game needs", gameId=game_id)
+        if not cover_path(game_id).is_file():
+            save_cover(game_id, detail.get("cover") or entry.get("cover") or "")
+        report = run_doctor(game_id, fix=True)
+        archive.unlink(missing_ok=True)
+        note = f"{title} is ready to play."
+        if report.get("fixed"):
+            note += " Added " + ", ".join(report["fixed"]) + "."
+        job.set(state="done", message=note, progress=1, finished=time.time())
+    except store.InstallError as exc:
+        job.set(state="error", message=str(exc), speed=0)
+    except Exception as exc:  # noqa: BLE001 - the job file is the only place the UI can see this
+        job.set(state="error", message=f"Install failed: {exc}", speed=0)
+
+
+def run_setup(setup: Path, game_id: str) -> Path | None:
+    proton = proton_path()
+    if proton is None:
+        raise store.InstallError("Proton is not installed. Open Steam and install Proton Experimental.")
+    prefix = steam_root() / "steamapps" / "compatdata" / game_id
+    prefix.mkdir(parents=True, exist_ok=True)
+    started = time.time()
+    env = launch_env({"id": game_id, "gpu": None, "dllOverrides": ""})
+    subprocess.run([str(proton), "waitforexitandrun", setup.name], cwd=str(setup.parent), env=env, check=False)
+    drive = prefix / "pfx" / "drive_c"
+    found = []
+    for folder in (drive / "Program Files (x86)", drive / "Program Files", drive / "Games"):
+        if not folder.is_dir():
+            continue
+        for path in folder.rglob("*.exe"):
+            try:
+                stat = path.stat()
+            except OSError:
+                continue
+            if stat.st_mtime >= started - 5 and stat.st_size > 150_000 and not store.SKIP_EXE.search(path.name):
+                found.append((stat.st_size, path))
+    found.sort(reverse=True)
+    return found[0][1] if found else None
+
+
+def run_doctor(game_id: str, fix: bool) -> dict:
+    library = load_library()
+    game = find_game(library, game_id)
+    if game is None:
+        return {"ok": False, "problems": ["That game is not in the library"]}
+    exe = Path(game.get("exe") or "")
+    proton = proton_path()
+    checks = []
+    problems = []
+    fixed = []
+    status = setup_status()
+    checks.append({"name": "Steam", "ok": status["steam"], "fix": "steam"})
+    checks.append({"name": "Proton", "ok": status["proton"], "fix": "proton"})
+    gpu = resolve_gpu(game.get("gpu"))
+    driver_ok = status["lib32"].get(gpu, True)
+    checks.append({"name": "32-bit graphics driver", "ok": driver_ok, "fix": "drivers"})
+    checks.append({"name": "Game .exe", "ok": exe.is_file(), "fix": ""})
+    if not status["steam"]:
+        problems.append("Steam is not installed. Press Set up Steam.")
+    if not status["proton"]:
+        problems.append("Proton is not installed. Press Install Proton.")
+    if not driver_ok:
+        problems.append("The 32-bit driver for this GPU is missing. Press Install drivers, or pick the other GPU.")
+    if not exe.is_file():
+        problems.append(f"The game .exe is missing: {exe}")
+        game["health"] = {"checked": time.time(), "problems": problems, "fixed": [], "checks": checks}
+        save_library(library)
+        return game["health"]
+
+    machine, external, local = store.needed_dlls(exe)
+    builtin = store.builtin_dlls(proton, machine)
+    proton_log = Path.home() / f"steam-{game['id']}.log"
+    launch_log = LOG_DIR / f"{game['id']}.launch.log"
+    text = ""
+    for path in (proton_log, launch_log):
+        try:
+            text += path.read_text(errors="replace")[-400_000:]
+        except OSError:
+            pass
+    hints = store.log_findings(text)
+    wanted = {name for name in external if not name.startswith(("api-ms-", "ext-ms-"))}
+    wanted |= {name for name in hints["missing"] if name not in local}
+    overrides = [part for part in (game.get("dllOverrides") or "").split(",") if part.strip()]
+    rows = game.get("files") or []
+    for name in sorted(wanted):
+        native_helper = re.fullmatch(r"d3dx9_\d+\.dll", name) is not None
+        if name in builtin and not native_helper:
+            continue
+        source = None
+        if store.from_redist(name):
+            if not fix:
+                problems.append(f"{name} is not next to the game")
+                continue
+            try:
+                source = store.redist_dll(name, machine)
+            except (store.InstallError, OSError) as exc:
+                problems.append(f"Could not fetch {name}: {exc}")
+                continue
+        if source is None:
+            if name not in builtin:
+                problems.append(f"{name} is missing and is not part of Proton or DirectX")
+            continue
+        shutil.copy2(source, exe.parent / name)
+        stem = name.removesuffix(".dll")
+        if not any(part.split("=")[0].strip() == stem for part in overrides):
+            overrides.append(f"{stem}=n")
+        if not any(str(row.get("name", "")).lower() == name for row in rows):
+            rows.append({"name": name, "required": True, "note": "DirectX helper added by the doctor"})
+        fixed.append(name)
+    if hints["dxvk"] and not game.get("wined3d"):
+        if fix:
+            game["wined3d"] = True
+            fixed.append("OpenGL renderer (DXVK failed in the last run)")
+        else:
+            problems.append("DXVK failed in the last run. Turn on the OpenGL renderer.")
+    if hints["vulkan"]:
+        problems.append("Vulkan failed to start. Try the other GPU or install the 32-bit drivers.")
+    game["dllOverrides"] = ",".join(overrides)
+    game["files"] = rows
+    game["health"] = {
+        "checked": time.time(),
+        "problems": problems,
+        "fixed": fixed,
+        "checks": checks,
+        "crash": hints["crash"][-1] if hints["crash"] else "",
+    }
+    save_library(library)
+    return game["health"]
+
+
+def cmd_doctor(body: dict) -> int:
+    game_id = str(body.get("id") or "")
+    if find_game(load_library(), game_id) is None:
+        return fail("That game is not in the library")
+    report = run_doctor(game_id, fix=bool(body.get("fix", True)))
+    if report.get("fixed"):
+        message = "Fixed: " + ", ".join(report["fixed"])
+    elif report.get("problems"):
+        message = report["problems"][0]
+    else:
+        message = "Everything the game needs is in place"
+    return ok({"message": message, "health": report})
 
 
 def game_size(game: dict) -> tuple[int, int]:
@@ -869,6 +1473,37 @@ def cover_window(game: dict) -> None:
         cover_note(game, "Fullscreen could not find the game window.")
 
 
+def watch_game(game_id: str) -> None:
+    """Count playtime, and run the doctor when the game closes right after it starts."""
+    started = time.time()
+    seen = False
+    while True:
+        time.sleep(2)
+        game = find_game(load_library(), game_id)
+        if game is None:
+            return
+        running = is_running(game)
+        if running:
+            seen = True
+        elapsed = time.time() - started
+        if not running and (seen or elapsed > 90):
+            break
+    library = load_library()
+    game = find_game(library, game_id)
+    if game is None:
+        return
+    if seen and (elapsed > 20 or time.time() - float(game.get("quitAt") or 0) < 30):
+        game["playtime"] = int(game.get("playtime") or 0) + int(elapsed)
+        save_library(library)
+        return
+    report = run_doctor(game_id, fix=True)
+    if report.get("fixed"):
+        cover_note(game, f"The game closed after {int(elapsed)}s. Added {', '.join(report['fixed'])}. Press Play again.")
+    else:
+        reason = report.get("crash") or (report.get("problems") or ["Open the Log tab for the reason."])[0]
+        cover_note(game, f"The game closed after {int(elapsed)}s. {reason}")
+
+
 def start_cover(game: dict) -> None:
     """Run the scaler in its own process.
 
@@ -924,6 +1559,10 @@ def launch_env(game: dict) -> dict:
         icd = ""
     if icd and Path(icd).is_file():
         env["VK_ICD_FILENAMES"] = icd
+    if game.get("wined3d"):
+        env["PROTON_USE_WINED3D"] = "1"
+    else:
+        env.pop("PROTON_USE_WINED3D", None)
     return env
 
 
@@ -967,6 +1606,8 @@ def cmd_play(body: dict) -> int:
         return fail(f"Could not start Proton: {exc}")
     if game.get("fullscreen") and not shutil.which("gamescope"):
         start_cover(game)
+    self_command("--watch", game["id"])
+    game["lastPlayed"] = time.time()
     save_library(library)
     mode = "fullscreen" if game.get("fullscreen") else "a window"
     return ok({"message": f"Starting {game.get('name')} in {mode} at {game.get('resolution')}", "running": True})
@@ -980,6 +1621,8 @@ def cmd_stop(body: dict) -> int:
     pids = game_pids(game)
     if not pids:
         return ok({"message": f"{game.get('name')} is not running", "running": False})
+    game["quitAt"] = time.time()
+    save_library(library)
     for pid in pids:
         try:
             os.kill(pid, signal.SIGTERM)
@@ -1052,7 +1695,42 @@ def cmd_tools() -> int:
                 {"name": "play", "command": ["game-manager", "api", "play"], "input": {"type": "object", "required": ["id"], "properties": {"id": {"type": "string"}}}},
                 {"name": "stop", "command": ["game-manager", "api", "stop"], "input": {"type": "object", "required": ["id"], "properties": {"id": {"type": "string"}}}},
                 {"name": "log", "command": ["game-manager", "api", "log"], "input": {"type": "object", "required": ["id"], "properties": {"id": {"type": "string"}, "clear": {"type": "boolean"}}}},
-                {"name": "remove", "command": ["game-manager", "api", "remove"], "input": {"type": "object", "required": ["id"], "properties": {"id": {"type": "string"}}}},
+                {
+                    "name": "remove",
+                    "command": ["game-manager", "api", "remove"],
+                    "input": {"type": "object", "required": ["id"], "properties": {"id": {"type": "string"}, "deleteFiles": {"type": "boolean"}}},
+                },
+                {"name": "move", "command": ["game-manager", "api", "move"], "input": {"type": "object", "required": ["id"], "properties": {"id": {"type": "string"}}}},
+                {
+                    "name": "doctor",
+                    "command": ["game-manager", "api", "doctor"],
+                    "input": {"type": "object", "required": ["id"], "properties": {"id": {"type": "string"}, "fix": {"type": "boolean"}}},
+                },
+                {
+                    "name": "store",
+                    "command": ["game-manager", "api", "store"],
+                    "input": {
+                        "type": "object",
+                        "properties": {"query": {"type": "string"}, "genre": {"type": "string"}, "offset": {"type": "integer"}, "limit": {"type": "integer"}},
+                    },
+                },
+                {"name": "store_game", "command": ["game-manager", "api", "store_game"], "input": {"type": "object", "required": ["slug"], "properties": {"slug": {"type": "string"}}}},
+                {
+                    "name": "install",
+                    "command": ["game-manager", "api", "install"],
+                    "input": {"type": "object", "required": ["slug"], "properties": {"slug": {"type": "string"}, "file": {"type": "string"}}},
+                },
+                {
+                    "name": "cancel",
+                    "command": ["game-manager", "api", "cancel"],
+                    "input": {"type": "object", "required": ["slug"], "properties": {"slug": {"type": "string"}, "forget": {"type": "boolean"}}},
+                },
+                {"name": "store_sync", "command": ["game-manager", "api", "store_sync"], "input": {"type": "object"}},
+                {
+                    "name": "setup",
+                    "command": ["game-manager", "api", "setup"],
+                    "input": {"type": "object", "required": ["what"], "properties": {"what": {"type": "string", "enum": ["steam", "proton", "drivers"]}}},
+                },
             ],
         }
     )
@@ -1068,12 +1746,35 @@ COMMANDS = {
     "play": cmd_play,
     "stop": cmd_stop,
     "log": cmd_log,
+    "move": cmd_move,
+    "doctor": cmd_doctor,
+    "store": cmd_store,
+    "store_game": cmd_store_game,
+    "install": cmd_install,
+    "cancel": cmd_cancel,
+    "store_sync": cmd_store_sync,
+    "setup": cmd_setup,
 }
 
 
 def main(argv: list[str]) -> int:
     if argv and argv[0] == "--covers":
-        fetch_missing_covers()
+        try:
+            fetch_metadata()
+        finally:
+            (CONFIG_DIR / ".metadata-running").unlink(missing_ok=True)
+        return 0
+    if argv and argv[0] == "--sync-store":
+        try:
+            store.sync_catalog()
+        except Exception as exc:  # noqa: BLE001 - the state file is the only place the UI can see this
+            store.write_json(store.SYNC_PATH, {"phase": "error", "error": str(exc)})
+        return 0
+    if argv and argv[0] == "--install" and len(argv) > 2:
+        install_worker(argv[1], argv[2])
+        return 0
+    if argv and argv[0] == "--watch" and len(argv) > 1:
+        watch_game(argv[1])
         return 0
     if argv and argv[0] == "--cover" and len(argv) > 1:
         game = find_game(load_library(), argv[1])
@@ -1081,7 +1782,7 @@ def main(argv: list[str]) -> int:
             cover_window(game)
         return 0
     if len(argv) < 2 or argv[0] != "api" or argv[1] not in COMMANDS:
-        return fail("Use: game-manager api get|scan|add|update|play|stop|remove|log|tools")
+        return fail("Use: game-manager api " + "|".join(COMMANDS))
     body: dict = {}
     if len(argv) > 2 and argv[2]:
         try:
@@ -1090,7 +1791,10 @@ def main(argv: list[str]) -> int:
             return fail(f"The JSON argument could not be read: {exc}")
         if not isinstance(body, dict):
             return fail("The JSON argument must be an object")
-    return COMMANDS[argv[1]](body)
+    try:
+        return COMMANDS[argv[1]](body)
+    except RuntimeError as exc:
+        return fail(str(exc))
 
 
 if __name__ == "__main__":

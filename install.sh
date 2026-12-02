@@ -19,7 +19,7 @@ ok "~/.local/bin/game-manager"
 
 step "Omarchy plugin"
 mkdir -p "$PLUGIN_DIR"
-cp "$APP_DIR/manifest.json" "$APP_DIR/GameManager.qml" "$APP_DIR/game_manager.py" "$PLUGIN_DIR/"
+cp "$APP_DIR/manifest.json" "$APP_DIR/GameManager.qml" "$APP_DIR/game_manager.py" "$APP_DIR/store.py" "$PLUGIN_DIR/"
 chmod +x "$PLUGIN_DIR/game_manager.py"
 omarchy-shell shell rescanPlugins >/dev/null 2>&1 || true
 sleep 0.4
@@ -50,6 +50,15 @@ else:
 PY
 fi
 ok "Trigger → Games → Game Manager"
+
+step "Hotkey"
+BINDINGS="${XDG_CONFIG_HOME:-$HOME/.config}/hypr/bindings.lua"
+if [[ -f $BINDINGS ]] && ! grep -q 'game.manager' "$BINDINGS"; then
+  cp "$BINDINGS" "$BINDINGS.bak.$(date +%s)"
+  printf '\n-- Game Manager: open it from anywhere, even over a running game\no.bind("SUPER + CTRL + G", "Game Manager", "omarchy-shell shell toggle game.manager '"'"'{}'"'"'")\n' >>"$BINDINGS"
+  hyprctl reload >/dev/null 2>&1 || true
+fi
+ok "Super + Ctrl + G opens Game Manager"
 
 step "App launcher"
 cat >"$HOME/.local/share/applications/game-manager.desktop" <<EOF

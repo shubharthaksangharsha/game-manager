@@ -5,7 +5,7 @@
   "version": "1.0.0",
   "author": "Shubharthak Sangharsha",
   "license": "MIT",
-  "description": "Add games, set fullscreen and resolution, check required files, and read Proton logs.",
+  "description": "Steam and Xbox style launcher for Windows games: store, one-click install, Proton, and automatic DirectX fixes.",
   "kinds": ["overlay"],
   "keepLoaded": true,
   "entryPoints": {

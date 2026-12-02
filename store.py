@@ -1,0 +1,789 @@
+"""Store, downloads, and file checks for Game Manager.
+
+The catalog is the Windows section of oldgamesdownload.com. Files come from the
+MediaFire mirror the site lists for each download. DirectX helper DLLs that a
+game expects are taken from Microsoft's DirectX June 2010 redistributable.
+"""
+
+from __future__ import annotations
+
+import base64
+import gzip
+import html
+import json
+import os
+import re
+import shutil
+import struct
+import subprocess
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+CONFIG_DIR = Path.home() / ".config" / "game-manager"
+GAMES_DIR = Path.home() / "Games"
+DOWNLOAD_DIR = GAMES_DIR / ".downloads"
+CATALOG_PATH = CONFIG_DIR / "catalog.json"
+DETAIL_DIR = CONFIG_DIR / "store"
+JOB_DIR = CONFIG_DIR / "jobs"
+SYNC_PATH = CONFIG_DIR / "store-sync.json"
+REDIST_DIR = CONFIG_DIR / "redist"
+
+SITE = "https://oldgamesdownload.com"
+WINDOWS_PLATFORM = 6056
+DETAIL_VERSION = 2
+USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130 Safari/537.36"
+DIRECTX_URL = (
+    "https://download.microsoft.com/download/8/4/A/84A35BF1-DAFE-4AE8-82AF-AD2AE20B6B14/"
+    "directx_Jun2010_redist.exe"
+)
+ARCHIVE_SUFFIXES = (".zip", ".7z", ".rar", ".iso", ".tar", ".gz", ".xz")
+REDIST_NAMES = (
+    r"d3dx9_\d+",
+    r"d3dx10(_\d+)?",
+    r"d3dx11_\d+",
+    r"d3dcompiler_\d+",
+    r"xinput1_\d",
+    r"x3daudio1_\d",
+    r"xactengine\d_\d",
+    r"xaudio2_\d",
+    r"xapofx1_\d",
+)
+SKIP_EXE = re.compile(
+    r"(setup|install|unins|uninst|config|dxsetup|dxwebsetup|vcredist|dotnet|redist|crash|report|"
+    r"update|patch|regist|autorun|keygen|ereg|directx|physx|benchmark|editor|server|unwise)",
+    re.I,
+)
+ACTIVE_JOB_STATES = ("queued", "resolving", "downloading", "installing", "setup", "fixing")
+
+
+class InstallError(Exception):
+    pass
+
+
+def read_json(path: Path, default):
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return default
+
+
+def write_json(path: Path, data) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    temporary.write_text(json.dumps(data))
+    temporary.replace(path)
+
+
+def alive(pid) -> bool:
+    try:
+        os.kill(int(pid), 0)
+    except (OSError, TypeError, ValueError):
+        return False
+    return True
+
+
+def fetch(url: str, timeout: int = 30, headers: dict | None = None):
+    request = urllib.request.Request(
+        url, headers={"User-Agent": USER_AGENT, "Accept-Encoding": "gzip", **(headers or {})}
+    )
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        data = response.read()
+        if response.headers.get("Content-Encoding") == "gzip":
+            data = gzip.decompress(data)
+        return data, response.headers
+
+
+def fetch_text(url: str) -> str:
+    return fetch(url)[0].decode("utf-8", "replace")
+
+
+def fetch_json(url: str):
+    data, headers = fetch(url)
+    return json.loads(data), headers
+
+
+def strip_tags(text: str) -> str:
+    return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", text))).strip()
+
+
+def size_bytes(text: str | None) -> int:
+    match = re.match(r"\s*([\d.,]+)\s*(KB|MB|GB|TB|B)\b", text or "", re.I)
+    if not match:
+        return 0
+    units = {"B": 1, "KB": 1024, "MB": 1024**2, "GB": 1024**3, "TB": 1024**4}
+    return int(float(match.group(1).replace(",", "")) * units[match.group(2).upper()])
+
+
+def human_size(count: int) -> str:
+    value = float(count)
+    for unit in ("B", "KB", "MB", "GB"):
+        if value < 1024 or unit == "GB":
+            return f"{value:.0f} {unit}" if unit in ("B", "KB") else f"{value:.1f} {unit}"
+        value /= 1024
+    return f"{value:.1f} GB"
+
+
+# ---------------------------------------------------------------- catalog
+
+
+def load_catalog() -> list[dict]:
+    data = read_json(CATALOG_PATH, {})
+    return data.get("games") or [] if isinstance(data, dict) else []
+
+
+def catalog_entry(slug: str) -> dict | None:
+    for entry in load_catalog():
+        if entry.get("slug") == slug:
+            return entry
+    return None
+
+
+def sync_state() -> dict:
+    state = read_json(SYNC_PATH, {})
+    if not isinstance(state, dict):
+        state = {}
+    if state.get("phase") in ("list", "details") and not alive(state.get("pid")):
+        state["phase"] = "stopped"
+    return state
+
+
+def sync_running() -> bool:
+    return sync_state().get("phase") in ("list", "details")
+
+
+def _first(names: dict, ids) -> str:
+    for item in ids or []:
+        if item in names:
+            return names[item]
+    return ""
+
+
+def sync_catalog() -> None:
+    state = {"phase": "list", "done": 0, "total": 0, "pid": os.getpid(), "started": time.time()}
+    write_json(SYNC_PATH, state)
+    fields = "id,slug,link,title,genre,release_year,developer,publisher,game_status,yoast_head_json.og_image"
+    raw: list[dict] = []
+    page, pages = 1, 1
+    while page <= pages:
+        data, headers = fetch_json(
+            f"{SITE}/wp-json/wp/v2/game?platform={WINDOWS_PLATFORM}&per_page=100&page={page}"
+            f"&orderby=title&order=asc&_fields={fields}"
+        )
+        pages = int(headers.get("X-WP-TotalPages") or 1)
+        raw.extend(data)
+        state.update(done=page, total=pages)
+        write_json(SYNC_PATH, state)
+        page += 1
+
+    terms: dict[str, dict] = {}
+    for taxonomy in ("genre", "release_year", "developer", "publisher", "game_status"):
+        ids = sorted({item for game in raw for item in game.get(taxonomy) or []})
+        names: dict[int, str] = {}
+        for start in range(0, len(ids), 100):
+            chunk = ",".join(str(item) for item in ids[start : start + 100])
+            data, _ = fetch_json(f"{SITE}/wp-json/wp/v2/{taxonomy}?include={chunk}&per_page=100&_fields=id,name")
+            names.update({term["id"]: html.unescape(term["name"]) for term in data})
+        terms[taxonomy] = names
+
+    entries = []
+    for game in raw:
+        images = (game.get("yoast_head_json") or {}).get("og_image") or [{}]
+        entries.append(
+            {
+                "slug": game["slug"],
+                "title": html.unescape(game["title"]["rendered"]),
+                "url": game["link"],
+                "cover": images[0].get("url", "") if images else "",
+                "genres": [terms["genre"][item] for item in game.get("genre") or [] if item in terms["genre"]],
+                "year": _first(terms["release_year"], game.get("release_year")),
+                "developer": _first(terms["developer"], game.get("developer")),
+                "publisher": _first(terms["publisher"], game.get("publisher")),
+                "status": _first(terms["game_status"], game.get("game_status")),
+            }
+        )
+    write_json(CATALOG_PATH, {"synced": time.time(), "games": entries})
+
+    todo = [entry for entry in entries if not detail_fresh(entry["slug"])]
+    state.update(phase="details", done=len(entries) - len(todo), total=len(entries))
+    write_json(SYNC_PATH, state)
+
+    def one(entry: dict) -> None:
+        try:
+            game_detail(entry["slug"], entry["url"], refresh=True)
+        except (OSError, urllib.error.URLError, ValueError, TimeoutError):
+            pass
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for _ in pool.map(one, todo):
+            state["done"] += 1
+            if state["done"] % 25 == 0:
+                write_json(SYNC_PATH, state)
+    state.update(phase="done", finished=time.time())
+    write_json(SYNC_PATH, state)
+
+
+# ---------------------------------------------------------------- game pages
+
+
+def detail_path(slug: str) -> Path:
+    return DETAIL_DIR / f"{slug}.json"
+
+
+def detail_fresh(slug: str) -> bool:
+    cached = read_json(detail_path(slug), None)
+    return isinstance(cached, dict) and cached.get("v") == DETAIL_VERSION
+
+
+def cached_detail(slug: str) -> dict | None:
+    cached = read_json(detail_path(slug), None)
+    if isinstance(cached, dict) and cached.get("v") == DETAIL_VERSION:
+        return cached
+    return None
+
+
+def game_detail(slug: str, url: str | None = None, refresh: bool = False) -> dict:
+    if not refresh:
+        cached = cached_detail(slug)
+        if cached:
+            return cached
+    page = fetch_text(url or f"{SITE}/game/{slug}/")
+    detail = parse_game_page(page)
+    detail.update(slug=slug, v=DETAIL_VERSION, fetched=time.time())
+    write_json(detail_path(slug), detail)
+    return detail
+
+
+def file_rank(item: dict) -> tuple:
+    name = item["name"].lower()
+    if "preinstalled" in name:
+        kind = 0
+    elif "_files" in name or "files_" in name:
+        kind = 1
+    elif "setup" in name or "install" in name:
+        kind = 2
+    elif "iso" in name or "_cd" in name or "dvd" in name or "disc" in name:
+        kind = 4
+    else:
+        kind = 3
+    english = 0 if not item.get("lang") or "EN" in item["lang"] else 1
+    return (english, kind, item.get("bytes") or 0)
+
+
+def installable(detail: dict) -> list[dict]:
+    files = [
+        item
+        for item in detail.get("files") or []
+        if item.get("group") == "main" and item["name"].lower().endswith(ARCHIVE_SUFFIXES)
+    ]
+    return sorted(files, key=file_rank)
+
+
+def parse_game_page(page: str) -> dict:
+    title = ""
+    match = re.search(r"<h1[^>]*>(.*?)</h1>", page, re.S)
+    if match:
+        title = strip_tags(match.group(1))
+
+    about = []
+    match = re.search(r"<h2[^>]*>\s*About [^<]*</h2>(.*?)<h2", page, re.S)
+    if match:
+        about = [strip_tags(part) for part in re.findall(r"<p[^>]*>(.*?)</p>", match.group(1), re.S)]
+        about = [part for part in about if part]
+        if not about:
+            about = [strip_tags(match.group(1))]
+
+    shots = list(dict.fromkeys(re.findall(r'class="game-screenshot" href="([^"]+)"', page)))
+    windows_shots = [shot for shot in shots if "_win_" in shot]
+
+    info = {}
+    for label, key in (("Genres", "genres"), ("Publishers", "publisher"), ("Developers", "developer"), ("Released", "year")):
+        found = re.search(label + r"</[^>]+>(.*?)</(?:div|dd|li)>", page, re.S)
+        if found:
+            info[key] = strip_tags(found.group(1))
+
+    cover = ""
+    match = re.search(r'<meta property="og:image" content="([^"]+)"', page)
+    if match:
+        cover = match.group(1)
+
+    files = []
+    section = re.search(r'<section class="game-platform" data-platform="windows">(.*?)</section>', page, re.S)
+    if section:
+        for group in re.finditer(r'<div class="game-filegroup game-filegroup-(\w+)">(.*?)</ul></div>', section.group(1), re.S):
+            kind = group.group(1)
+            heading = re.search(r'<h4 class="game-filegroup-title">([^<]*)</h4>', group.group(2))
+            for item in re.finditer(
+                r'<li class="game-file game-file-(\w+)"><a class="game-file-link" href="([^"]+)">.*?'
+                r'<span class="game-file-name">([^<]+)</span></a>'
+                r'<span class="game-file-meta">((?:<span[^>]*>[^<]*</span>)*)</span>'
+                r'(?:<span class="game-file-size">([^<]+)</span>)?</li>'
+                r'(\s*<li class="game-file-extras">(.*?)</details></li>)?',
+                group.group(2),
+                re.S,
+            ):
+                badges = re.findall(r'<span class="game-badge([^"]*)">([^<]+)</span>', item.group(4))
+                steps = []
+                body = re.search(r'ogd-instructions-body">(.*?)</div>', item.group(7) or "", re.S)
+                if body:
+                    steps = [strip_tags(step) for step in re.findall(r"<(?:li|p)[^>]*>(.*?)</(?:li|p)>", body.group(1), re.S)]
+                    steps = [step for step in steps if step]
+                size = (item.group(5) or "").strip()
+                files.append(
+                    {
+                        "group": kind,
+                        "groupTitle": html.unescape(heading.group(1)) if heading else "",
+                        "type": item.group(1),
+                        "url": item.group(2),
+                        "name": html.unescape(item.group(3)).strip(),
+                        "lang": [text for cls, text in badges if "lang" in cls],
+                        "badges": [text for cls, text in badges if "lang" not in cls],
+                        "size": size,
+                        "bytes": size_bytes(size),
+                        "instructions": steps,
+                    }
+                )
+    purchase = "game-filegroup-purchase" in page and not any(item["group"] == "main" for item in files)
+    detail = {
+        "title": title,
+        "about": about,
+        "screenshots": windows_shots or shots,
+        "cover": cover,
+        "files": files,
+        "purchase": purchase,
+    }
+    detail.update(info)
+    best = installable(detail)
+    detail["size"] = best[0]["size"] if best else ""
+    detail["bytes"] = best[0]["bytes"] if best else 0
+    return detail
+
+
+def search_title(title: str) -> dict | None:
+    """Find the catalog game for a library title, for its About text and screenshots."""
+    wanted = re.sub(r"[^a-z0-9]+", " ", title.lower()).strip()
+    if not wanted:
+        return None
+    best = None
+    for entry in load_catalog():
+        name = re.sub(r"[^a-z0-9]+", " ", entry["title"].lower()).strip()
+        if name == wanted:
+            return entry
+        if best is None and (name.startswith(wanted) or wanted.startswith(name)) and abs(len(name) - len(wanted)) < 6:
+            best = entry
+    if best:
+        return best
+    try:
+        data, _ = fetch_json(
+            f"{SITE}/wp-json/wp/v2/game?platform={WINDOWS_PLATFORM}&per_page=5&_fields=slug,link,title,yoast_head_json.og_image&search="
+            + urllib.parse.quote(title)
+        )
+    except (OSError, urllib.error.URLError, ValueError, TimeoutError):
+        return None
+    for game in data:
+        name = re.sub(r"[^a-z0-9]+", " ", html.unescape(game["title"]["rendered"]).lower()).strip()
+        if name == wanted or name.startswith(wanted) or wanted.startswith(name):
+            images = (game.get("yoast_head_json") or {}).get("og_image") or [{}]
+            return {
+                "slug": game["slug"],
+                "title": html.unescape(game["title"]["rendered"]),
+                "url": game["link"],
+                "cover": images[0].get("url", "") if images else "",
+            }
+    return None
+
+
+# ---------------------------------------------------------------- downloads
+
+
+class Job:
+    def __init__(self, slug: str):
+        self.path = JOB_DIR / f"{slug}.json"
+        existing = read_json(self.path, {})
+        self.data = existing if isinstance(existing, dict) else {}
+        self.data["slug"] = slug
+
+    def set(self, **values) -> None:
+        self.data.update(values)
+        self.data["updated"] = time.time()
+        write_json(self.path, self.data)
+
+
+def load_jobs() -> list[dict]:
+    jobs = []
+    if not JOB_DIR.is_dir():
+        return jobs
+    for path in sorted(JOB_DIR.glob("*.json")):
+        job = read_json(path, None)
+        if not isinstance(job, dict):
+            continue
+        if job.get("state") in ACTIVE_JOB_STATES and job.get("state") != "queued" and not alive(job.get("pid")):
+            job["state"] = "error"
+            job["message"] = "The download stopped. Press Install to resume it."
+            write_json(path, job)
+        if job.get("state") == "queued" and time.time() - float(job.get("updated") or 0) > 60:
+            job["state"] = "error"
+            job["message"] = "The download never started. Press Install again."
+            write_json(path, job)
+        jobs.append(job)
+    return jobs
+
+
+def mirror_links(file_url: str) -> dict:
+    page = fetch_text(file_url)
+    links = {}
+    match = re.search(r'href="(https?://(?:www\.)?mediafire\.com/[^"]+)"', page)
+    if match:
+        links["mediafire"] = html.unescape(match.group(1))
+    match = re.search(r'href="(https?://mega\.(?:co\.)?nz/[^"]+)"', page)
+    if match:
+        links["mega"] = html.unescape(match.group(1))
+    return links
+
+
+def mediafire_direct(url: str) -> str:
+    if "/folder/" in url:
+        raise InstallError("This download is a MediaFire folder, which the installer does not handle yet.")
+    page = fetch_text(url)
+    match = re.search(r'href="(https://download\d+\.mediafire\.com/[^"]+)"', page)
+    if match:
+        return html.unescape(match.group(1))
+    match = re.search(r'data-scrambled-url="([^"]+)"', page)
+    if match:
+        return base64.b64decode(match.group(1)).decode()
+    raise InstallError("MediaFire did not give a download link. The file may have been taken down.")
+
+
+def download(resolve, destination: Path, job: Job | None, expected: int = 0) -> None:
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    partial = destination.with_name(destination.name + ".part")
+    last_error: Exception | None = None
+    for _attempt in range(6):
+        have = partial.stat().st_size if partial.exists() else 0
+        try:
+            url = resolve()
+            headers = {"User-Agent": USER_AGENT}
+            if have:
+                headers["Range"] = f"bytes={have}-"
+            with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=60) as response:
+                if "text/html" in (response.headers.get("Content-Type") or ""):
+                    raise InstallError("The mirror sent a web page instead of the file.")
+                if have and response.status != 206:
+                    have = 0
+                length = int(response.headers.get("Content-Length") or 0)
+                total = have + length if length else expected
+                free = shutil.disk_usage(destination.parent).free
+                if total and free < (total - have) + total * 2:
+                    raise InstallError(f"Not enough disk space. The game needs about {human_size(total * 3)} free.")
+                received = have
+                speed = 0.0
+                mark_time, mark_bytes = time.time(), received
+                with partial.open("ab" if have else "wb") as handle:
+                    while True:
+                        chunk = response.read(1 << 20)
+                        if not chunk:
+                            break
+                        handle.write(chunk)
+                        received += len(chunk)
+                        now = time.time()
+                        if now - mark_time >= 0.7:
+                            current = (received - mark_bytes) / (now - mark_time)
+                            speed = current if speed == 0 else speed * 0.6 + current * 0.4
+                            mark_time, mark_bytes = now, received
+                            if job is not None:
+                                job.set(state="downloading", received=received, total=total, speed=speed)
+            if total and partial.stat().st_size < total:
+                last_error = InstallError("The download was cut short.")
+                continue
+            partial.replace(destination)
+            if job is not None:
+                job.set(received=destination.stat().st_size, total=destination.stat().st_size, speed=0)
+            return
+        except InstallError:
+            raise
+        except (OSError, urllib.error.URLError, TimeoutError, ValueError) as exc:
+            last_error = exc
+            time.sleep(3)
+    raise InstallError(f"Download failed: {last_error}")
+
+
+def extract(archive: Path, target: Path, job: Job | None) -> Path:
+    staging = target.parent / f".{target.name}.unpack"
+    shutil.rmtree(staging, ignore_errors=True)
+    staging.mkdir(parents=True)
+    listing = subprocess.run(["bsdtar", "-tf", str(archive)], capture_output=True, text=True)
+    total = max(1, len(listing.stdout.splitlines()))
+    process = subprocess.Popen(
+        ["bsdtar", "-xvf", str(archive), "-C", str(staging)],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    done = 0
+    last = 0.0
+    tail: list[str] = []
+    assert process.stderr is not None
+    for line in process.stderr:
+        if line.startswith("x "):
+            done += 1
+        else:
+            tail = (tail + [line.strip()])[-3:]
+        now = time.time()
+        if job is not None and now - last > 0.5:
+            job.set(state="installing", progress=min(0.99, done / total), message="Unpacking")
+            last = now
+    if process.wait() != 0:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise InstallError("Could not unpack the download: " + (" ".join(tail) or "bsdtar failed"))
+    root = staging
+    entries = list(root.iterdir())
+    while len(entries) == 1 and entries[0].is_dir():
+        root = entries[0]
+        entries = list(root.iterdir())
+    final = target
+    number = 2
+    while final.exists():
+        final = target.with_name(f"{target.name} ({number})")
+        number += 1
+    root.rename(final)
+    shutil.rmtree(staging, ignore_errors=True)
+    return final
+
+
+def unpack_disc(folder: Path) -> Path | None:
+    for image in sorted(folder.rglob("*.iso")):
+        disc = folder / "Disc"
+        disc.mkdir(exist_ok=True)
+        if subprocess.run(["bsdtar", "-xf", str(image), "-C", str(disc)], capture_output=True).returncode == 0:
+            return disc
+    return None
+
+
+def named_exes(steps: list[str]) -> list[str]:
+    names = []
+    for step in steps:
+        names += re.findall(r'["“]([^"“”]+?\.exe)["”]', step, re.I)
+        names += re.findall(r"\b([\w\-.]+\.exe)\b", step, re.I)
+    return [Path(name.replace("\\", "/")).name.lower() for name in names]
+
+
+def find_exe(folder: Path, steps: list[str]) -> tuple[str, Path | None]:
+    exes = [path for path in folder.rglob("*") if path.suffix.lower() == ".exe" and path.is_file()]
+    wanted = named_exes(steps)
+    for name in wanted:
+        for path in exes:
+            if path.name.lower() == name and not re.search(r"setup|install", name):
+                return "game", path
+    games = [path for path in exes if not SKIP_EXE.search(path.name) and path.stat().st_size > 150_000]
+    if games:
+        games.sort(key=lambda path: (len(path.relative_to(folder).parts) > 3, -path.stat().st_size))
+        return "game", games[0]
+    setups = [path for path in exes if re.fullmatch(r"(setup|install|autorun)\w*\.exe", path.name, re.I)]
+    if setups:
+        setups.sort(key=lambda path: (len(path.relative_to(folder).parts), path.name.lower() != "setup.exe"))
+        return "setup", setups[0]
+    return "none", None
+
+
+# ---------------------------------------------------------------- DLL checks
+
+
+def pe_imports(path: Path) -> tuple[str, set[str]]:
+    """Return the machine type and the DLL names a Windows binary imports."""
+    try:
+        with path.open("rb") as handle:
+            data = handle.read(64 * 1024 * 1024)
+    except OSError:
+        return "", set()
+    if data[:2] != b"MZ" or len(data) < 0x40:
+        return "", set()
+    pe = struct.unpack_from("<I", data, 0x3C)[0]
+    if data[pe : pe + 4] != b"PE\0\0":
+        return "", set()
+    machine_id, sections_count = struct.unpack_from("<HH", data, pe + 4)
+    optional_size = struct.unpack_from("<H", data, pe + 20)[0]
+    optional = pe + 24
+    magic = struct.unpack_from("<H", data, optional)[0]
+    wide = magic == 0x20B
+    image_base = struct.unpack_from("<Q" if wide else "<I", data, optional + (24 if wide else 28))[0]
+    directories = optional + (112 if wide else 96)
+    machine = "x64" if machine_id == 0x8664 else "x86"
+    sections = []
+    table = optional + optional_size
+    for index in range(sections_count):
+        virtual_size, address, raw_size, raw_pointer = struct.unpack_from("<IIII", data, table + index * 40 + 8)
+        sections.append((address, max(virtual_size, raw_size), raw_pointer))
+
+    def offset(rva: int) -> int | None:
+        for address, size, raw in sections:
+            if address <= rva < address + size:
+                return rva - address + raw
+        return None
+
+    def name_at(rva: int) -> str | None:
+        place = offset(rva)
+        if place is None or place >= len(data):
+            return None
+        end = data.find(b"\0", place, place + 260)
+        return data[place:end].decode("latin-1").lower() if end > place else None
+
+    names: set[str] = set()
+    import_rva = struct.unpack_from("<I", data, directories + 8)[0]
+    place = offset(import_rva) if import_rva else None
+    while place is not None and place + 20 <= len(data):
+        name_rva = struct.unpack_from("<I", data, place + 12)[0]
+        if not name_rva:
+            break
+        name = name_at(name_rva)
+        if name:
+            names.add(name)
+        place += 20
+    delay_rva = struct.unpack_from("<I", data, directories + 13 * 8)[0] if optional_size > 13 * 8 + 96 else 0
+    place = offset(delay_rva) if delay_rva else None
+    while place is not None and place + 32 <= len(data):
+        attributes, name_rva = struct.unpack_from("<II", data, place)
+        if not name_rva:
+            break
+        if not attributes & 1 and name_rva > image_base:
+            name_rva -= image_base
+        name = name_at(name_rva)
+        if name:
+            names.add(name)
+        place += 32
+    return machine, names
+
+
+def builtin_dlls(proton: Path | None, machine: str) -> set[str]:
+    if proton is None:
+        return set()
+    lib = proton.parent / "files" / "lib"
+    folders = [lib / "wine" / ("x86_64-windows" if machine == "x64" else "i386-windows")]
+    folders.append(lib / "wine" / "dxvk" / ("x86_64-windows" if machine == "x64" else "i386-windows"))
+    names: set[str] = set()
+    for folder in folders:
+        if folder.is_dir():
+            names.update(child.name.lower() for child in folder.iterdir())
+    return names
+
+
+def loaded_by_name(path: Path) -> set[str]:
+    """DirectX helpers a game opens with LoadLibrary, which the import table does not show."""
+    try:
+        with path.open("rb") as handle:
+            data = handle.read(64 * 1024 * 1024)
+    except OSError:
+        return set()
+    found = set()
+    for raw in re.findall(rb"(d3dx9_\d\d|d3dx10_\d\d|xinput1_\d|x3daudio1_\d)\.dll", data.lower()):
+        found.add(raw.decode().lower() + ".dll")
+    return found
+
+
+def needed_dlls(exe: Path) -> tuple[str, set[str], dict[str, Path]]:
+    """Walk the exe and the DLLs beside it. Return machine, external imports, local DLLs."""
+    local = {}
+    try:
+        for child in exe.parent.iterdir():
+            if child.suffix.lower() == ".dll":
+                local[child.name.lower()] = child
+    except OSError:
+        pass
+    machine, imports = pe_imports(exe)
+    seen: set[str] = set()
+    external: set[str] = set()
+    queue = list(imports) + sorted(loaded_by_name(exe))
+    while queue:
+        name = queue.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        if name in local:
+            queue.extend(pe_imports(local[name])[1])
+            queue.extend(loaded_by_name(local[name]))
+        else:
+            external.add(name)
+    return machine or "x86", external, local
+
+
+def from_redist(name: str) -> bool:
+    stem = name.lower().removesuffix(".dll")
+    return any(re.fullmatch(pattern, stem) for pattern in REDIST_NAMES)
+
+
+def _directx_cab() -> Path:
+    cab = REDIST_DIR / "directx.cab"
+    if cab.is_file():
+        return cab
+    REDIST_DIR.mkdir(parents=True, exist_ok=True)
+    installer = REDIST_DIR / "directx_Jun2010_redist.exe"
+    if not installer.is_file():
+        download(lambda: DIRECTX_URL, installer, None)
+    data = installer.read_bytes()
+    start = 0
+    while True:
+        place = data.find(b"MSCF", start)
+        if place < 0:
+            break
+        start = place + 4
+        candidate = REDIST_DIR / "probe.cab"
+        candidate.write_bytes(data[place:])
+        listing = subprocess.run(["bsdtar", "-tf", str(candidate)], capture_output=True, text=True)
+        if "_x86.cab" in listing.stdout:
+            candidate.replace(cab)
+            installer.unlink(missing_ok=True)
+            return cab
+    candidate = REDIST_DIR / "probe.cab"
+    candidate.unlink(missing_ok=True)
+    raise InstallError("The DirectX package did not contain the expected files.")
+
+
+def redist_dll(name: str, machine: str = "x86") -> Path | None:
+    name = name.lower()
+    arch = "x64" if machine == "x64" else "x86"
+    cached = REDIST_DIR / arch / name
+    if cached.is_file():
+        return cached
+    if not from_redist(name):
+        return None
+    cab = _directx_cab()
+    listing = subprocess.run(["bsdtar", "-tf", str(cab)], capture_output=True, text=True).stdout.splitlines()
+    stem = name.removesuffix(".dll")
+    family = re.sub(r"[\d_]+$", "", stem)
+    inner = [item for item in listing if item.lower().endswith(f"_{arch}.cab") and stem in item.lower()]
+    inner += [item for item in reversed(listing) if item.lower().endswith(f"_{arch}.cab") and family in item.lower() and item not in inner]
+    work = REDIST_DIR / "work"
+    for item in inner:
+        shutil.rmtree(work, ignore_errors=True)
+        work.mkdir(parents=True)
+        subprocess.run(["bsdtar", "-xf", str(cab), "-C", str(work), item], capture_output=True)
+        subprocess.run(["bsdtar", "-xf", str(work / item), "-C", str(work)], capture_output=True)
+        for child in work.iterdir():
+            if child.name.lower() == name:
+                cached.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(child, cached)
+                shutil.rmtree(work, ignore_errors=True)
+                return cached
+    shutil.rmtree(work, ignore_errors=True)
+    return None
+
+
+LOG_HINTS = (
+    (re.compile(r"Library (\S+?\.dll) \(which is needed by", re.I), "missing"),
+    (re.compile(r"DXVK: .*(failed|Failed to create)", re.I), "dxvk"),
+    (re.compile(r"err:vulkan|vkCreateInstance failed|Failed to load Vulkan", re.I), "vulkan"),
+    (re.compile(r"fixme:d3dx:.*(stub|not implemented)", re.I), "d3dx"),
+    (re.compile(r"Unhandled (page fault|exception)", re.I), "crash"),
+)
+
+
+def log_findings(text: str) -> dict:
+    found: dict[str, set[str]] = {"missing": set(), "dxvk": set(), "vulkan": set(), "d3dx": set(), "crash": set()}
+    for line in text.splitlines():
+        for pattern, kind in LOG_HINTS:
+            match = pattern.search(line)
+            if match:
+                found[kind].add(match.group(1).lower() if kind == "missing" else line.strip()[:200])
+    return {key: sorted(value) for key, value in found.items()}
