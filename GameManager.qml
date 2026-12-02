@@ -254,6 +254,144 @@ Item {
     }
   }
 
+  component SelectPill: Rectangle {
+    id: pill
+    property string caption: ""
+    property bool active: false
+    signal clicked()
+    implicitWidth: pillText.implicitWidth + Style.space(26)
+    implicitHeight: Style.space(32)
+    radius: height / 2
+    color: pill.active ? root.steamBlue : (pillMouse.containsMouse ? root.steamHover : root.steamCard)
+    border.width: 1
+    border.color: pill.active ? root.steamBlue : root.steamLine
+    Behavior on color { ColorAnimation { duration: 120 } }
+    Text {
+      id: pillText
+      anchors.centerIn: parent
+      text: pill.caption
+      color: pill.active ? root.steamOnAccent : root.steamText
+      font.family: root.fontFamily
+      font.pixelSize: Style.font.bodySmall
+      font.bold: pill.active
+    }
+    MouseArea {
+      id: pillMouse
+      anchors.fill: parent
+      hoverEnabled: true
+      cursorShape: Qt.PointingHandCursor
+      onClicked: pill.clicked()
+    }
+  }
+
+  component Switch: Rectangle {
+    id: sw
+    property bool checked: false
+    signal toggled()
+    implicitWidth: Style.space(50)
+    implicitHeight: Style.space(28)
+    radius: height / 2
+    color: sw.checked ? root.steamBlue : root.steamCard
+    border.width: 1
+    border.color: sw.checked ? root.steamBlue : root.steamLine
+    Behavior on color { ColorAnimation { duration: 140 } }
+    Rectangle {
+      width: parent.height - Style.space(8)
+      height: width
+      radius: width / 2
+      y: Style.space(4)
+      x: sw.checked ? parent.width - width - Style.space(4) : Style.space(4)
+      color: sw.checked ? root.steamOnAccent : root.steamMuted
+      Behavior on x { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+    }
+    MouseArea {
+      anchors.fill: parent
+      cursorShape: Qt.PointingHandCursor
+      onClicked: sw.toggled()
+    }
+  }
+
+  component SettingRow: Item {
+    id: settingRow
+    property string title: ""
+    property string description: ""
+    default property alias control: controlSlot.data
+    width: parent ? parent.width : 0
+    implicitHeight: Math.max(settingText.implicitHeight, controlSlot.childrenRect.height) + Style.space(24)
+    Column {
+      id: settingText
+      anchors.left: parent.left
+      anchors.right: controlSlot.left
+      anchors.rightMargin: Style.space(20)
+      anchors.verticalCenter: parent.verticalCenter
+      spacing: Style.space(4)
+      Text {
+        width: parent.width
+        text: settingRow.title
+        color: root.steamText
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.body
+        font.bold: true
+        wrapMode: Text.WordWrap
+      }
+      Text {
+        width: parent.width
+        visible: text !== ""
+        text: settingRow.description
+        color: root.steamMuted
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.bodySmall
+        wrapMode: Text.WordWrap
+      }
+    }
+    Item {
+      id: controlSlot
+      anchors.right: parent.right
+      anchors.verticalCenter: parent.verticalCenter
+      width: childrenRect.width
+      height: childrenRect.height
+    }
+  }
+
+  component SettingCard: Rectangle {
+    id: card
+    property string title: ""
+    property string glyph: ""
+    default property alias content: cardColumn.data
+    width: parent ? parent.width : 0
+    implicitHeight: cardColumn.implicitHeight + Style.space(36)
+    radius: root.steamRadius + Style.space(4)
+    color: root.steamSide
+    border.width: 1
+    border.color: root.steamLine
+    Column {
+      id: cardColumn
+      x: Style.space(22)
+      y: Style.space(18)
+      width: parent.width - Style.space(44)
+      spacing: Style.space(2)
+      Row {
+        spacing: Style.space(10)
+        bottomPadding: Style.space(6)
+        Text {
+          text: card.glyph
+          color: root.steamBlue
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.title
+          anchors.verticalCenter: parent.verticalCenter
+        }
+        Text {
+          text: card.title
+          color: root.steamText
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.title
+          font.bold: true
+          anchors.verticalCenter: parent.verticalCenter
+        }
+      }
+    }
+  }
+
   component SectionTitle: Text {
     color: root.steamMuted
     font.family: root.fontFamily
@@ -284,6 +422,7 @@ Item {
     property string subtitle: ""
     property string art: ""
     property string badge: ""
+    property string tag: ""
     property real progress: -1
     property bool selected: false
     signal clicked()
@@ -339,6 +478,26 @@ Item {
           font.family: root.fontFamily
           font.pixelSize: Style.font.caption
           font.bold: true
+        }
+      }
+      Rectangle {
+        visible: tile.tag !== ""
+        anchors.top: parent.top
+        anchors.left: parent.left
+        anchors.margins: Style.space(8)
+        width: tileTag.implicitWidth + Style.space(10)
+        height: Style.space(18)
+        radius: Style.space(4)
+        color: Util.alpha("#000000", 0.62)
+        Text {
+          id: tileTag
+          anchors.centerIn: parent
+          text: tile.tag
+          color: "white"
+          font.family: root.fontFamily
+          font.pixelSize: Math.round(Style.font.caption * 0.85)
+          font.bold: true
+          font.letterSpacing: 0.6
         }
       }
       Bar {
@@ -487,6 +646,23 @@ Item {
   property string storePick: ""
   property bool featuredLoaded: false
 
+  property var settings: ({ pauseOnOpen: true })
+  property var protonVersions: []
+  property var activity: []
+  property bool activityErrors: false
+  property real reveal: 0
+  property bool pausedByUs: false
+  property string pausedNames: ""
+  property string toastGlyph: ""
+  property string toastTitle: ""
+  property string toastText: ""
+  property real toastReveal: 0
+  property string logKind: "launch"
+  property bool logErrors: false
+  property var logLines: []
+  property string logPath: ""
+  readonly property string version: (root.manifest && root.manifest.version) || ""
+
   property bool resMenuOpen: false
   property real resMenuX: 0
   property real resMenuY: 0
@@ -499,23 +675,97 @@ Item {
     else if (root.heroGame() && root.heroGame().running) root.view = "home"
     root.homeIfPlaying = !payload.view && !payload.id && !payload.slug
     if (payload.id) root.selectGame(payload.id)
+    if (payload.page) {
+      root.page = payload.page
+      if (payload.page === "log") root.fetchLogs()
+    }
     if (payload.slug) {
       root.view = "store"
       root.openStoreGame(payload.slug)
     }
+    var wasOpen = root.opened
     root.opened = true
     root.notice = ""
     root.noticeError = false
     root.resMenuOpen = false
     root.lightbox = ""
+    revealAnim.stop()
+    revealAnim.to = 1
+    revealAnim.duration = 320
+    revealAnim.easing.type = Easing.OutQuint
+    revealAnim.start()
     Qt.callLater(function() { keyCatcher.forceActiveFocus() })
     root.refresh()
     root.refreshStore()
     if (!root.featuredLoaded) root.loadFeatured()
+    if (!wasOpen && root.settings.pauseOnOpen !== false && !pauseProc.running) pauseProc.running = true
   }
 
   function close() {
+    if (!root.opened) return
     root.opened = false
+    root.resMenuOpen = false
+    revealAnim.stop()
+    revealAnim.to = 0
+    revealAnim.duration = 180
+    revealAnim.easing.type = Easing.InCubic
+    revealAnim.start()
+    if (root.pausedByUs) {
+      root.pausedByUs = false
+      resumeProc.running = true
+    }
+  }
+
+  function showToast(glyph, title, text) {
+    root.toastGlyph = glyph
+    root.toastTitle = title
+    root.toastText = text
+    toastAnim.stop()
+    toastAnim.to = 1
+    toastAnim.duration = 260
+    toastAnim.start()
+    toastTimer.restart()
+  }
+
+  function setSetting(key, value) {
+    var next = {}
+    for (var k in root.settings) next[k] = root.settings[k]
+    next[key] = value
+    root.settings = next
+    var change = {}
+    change[key] = value
+    settingsProc.command = ["python3", root.py, "api", "settings", JSON.stringify({ set: change })]
+    settingsProc.running = true
+  }
+
+  function fetchLogs() {
+    if (root.logKind !== "activity" && root.selectedId === "") return
+    if (logsProc.running) return
+    logsProc.command = ["python3", root.py, "api", "logs", JSON.stringify({ kind: root.logKind, id: root.logKind === "activity" ? root.selectedId : root.selectedId, lines: 400, errors: root.logErrors })]
+    logsProc.running = true
+  }
+
+  function copyLogs() {
+    var body = JSON.stringify({ kind: root.logKind, id: root.selectedId, lines: 2000, errors: root.logErrors })
+    copyProc.command = ["sh", "-c", "python3 \"$0\" api logs \"$1\" | python3 -c 'import json,sys; print(chr(10).join(json.load(sys.stdin).get(\"lines\", [])))' | wl-copy", root.py, body]
+    copyProc.running = true
+    root.notice = "Copied the log"
+    root.noticeError = false
+  }
+
+  function lineColor(line) {
+    if (/nvngx_update\.exe|[ef]sync: up and running/i.test(line)) return Util.alpha(root.steamMuted, 0.7)
+    if (/\b(err|error|fail|failed|crash|exception|unhandled|missing)\b/i.test(line)) return root.steamUrgent
+    if (/\b(warn|warning|closed after|force closed)\b/i.test(line)) return Qt.lighter(root.steamBlue, 1.25)
+    if (/^---|started|resumed|ready to play|fixed/i.test(line)) return root.steamText
+    return root.steamMuted
+  }
+
+  function when(t) {
+    var date = new Date(t * 1000)
+    var today = new Date()
+    if (date.toDateString() === today.toDateString()) return Qt.formatTime(date, "hh:mm")
+    return Qt.formatDate(date, "d MMM") + " " + Qt.formatTime(date, "hh:mm")
   }
 
   function dismiss() {
@@ -665,7 +915,7 @@ Item {
     var game = root.current()
     if (!game) {
       files.clear()
-      logView.text = ""
+      root.logLines = []
       root.detailSig = ""
       return
     }
@@ -679,14 +929,7 @@ Item {
       var row = game.files[i]
       files.append({ fileName: row.name, note: row.note || "", required: !!row.required, ok: !!row.ok })
     }
-    var lines = game.log || []
-    var launch = game.launchLog || []
-    var text = lines.join("\n")
-    if (launch.length) {
-      if (text) text += "\n"
-      text += launch.join("\n")
-    }
-    logView.text = text || "No log yet. Play the game and the Proton log shows up here."
+    if (root.page === "log") root.fetchLogs()
   }
 
   function ingest(text) {
@@ -723,6 +966,9 @@ Item {
     root.gpus = data.gpus || []
     root.setup = data.setup || {}
     root.gamesDir = data.gamesDir || ""
+    if (data.settings && !settingsProc.running) root.settings = data.settings
+    root.protonVersions = data.protonVersions || []
+    root.activity = data.activity || []
     var sameList = games.count === root.gamesRaw.length
     if (sameList) {
       for (var n = 0; n < root.gamesRaw.length; n++) {
@@ -771,7 +1017,8 @@ Item {
         installed: item.installed || "",
         job: item.job || "",
         progress: item.progress || 0,
-        purchase: !!item.purchase
+        purchase: !!item.purchase,
+        edition: item.edition === "compressed" ? "COMPRESSED" : (item.edition === "full" ? "FULL" : "")
       }
       if (same) model.set(i, row)
       else model.append(row)
@@ -971,6 +1218,97 @@ Item {
     }
   }
 
+  NumberAnimation { id: revealAnim; target: root; property: "reveal" }
+  NumberAnimation { id: toastAnim; target: root; property: "toastReveal" }
+
+  Timer {
+    id: toastTimer
+    interval: 2200
+    onTriggered: {
+      toastAnim.stop()
+      toastAnim.to = 0
+      toastAnim.duration = 220
+      toastAnim.start()
+    }
+  }
+
+  Process {
+    id: pauseProc
+    command: ["python3", root.py, "api", "pause", "{}"]
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        var data = {}
+        try { data = JSON.parse(text || "{}") } catch (e) { return }
+        var names = data.games || []
+        if (!names.length) return
+        if (!root.opened) {
+          resumeProc.running = true
+          return
+        }
+        root.pausedByUs = true
+        root.pausedNames = names.join(", ")
+        root.showToast("\uf04c", "Game paused", root.pausedNames)
+        root.refresh()
+      }
+    }
+  }
+
+  Process {
+    id: resumeProc
+    command: ["python3", root.py, "api", "resume", JSON.stringify({ focus: true })]
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        var data = {}
+        try { data = JSON.parse(text || "{}") } catch (e) { return }
+        var names = data.games || []
+        if (names.length) root.showToast("\uf04b", "Resumed", names.join(", "))
+        root.pausedNames = ""
+      }
+    }
+  }
+
+  Process {
+    id: settingsProc
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        var data = {}
+        try { data = JSON.parse(text || "{}") } catch (e) { return }
+        if (!data.ok) {
+          root.notice = data.error || "Could not save the setting"
+          root.noticeError = true
+          return
+        }
+        if (data.settings) root.settings = data.settings
+        root.notice = "Saved"
+        root.noticeError = false
+      }
+    }
+  }
+
+  Process {
+    id: logsProc
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        var data = {}
+        try { data = JSON.parse(text || "{}") } catch (e) { return }
+        if (!data.ok) {
+          root.logLines = [data.error || "Could not read the log"]
+          return
+        }
+        var atEnd = logList.atYEnd || logList.count === 0
+        root.logLines = data.lines || []
+        root.logPath = data.path || ""
+        if (atEnd) Qt.callLater(function() { logList.positionViewAtEnd() })
+      }
+    }
+  }
+
+  Process { id: copyProc }
+
   Process {
     id: actionProc
     stdout: StdioCollector {
@@ -1010,6 +1348,7 @@ Item {
     running: root.opened
     onTriggered: {
       if (!root.busy) root.refresh()
+      if (root.view === "library" && root.page === "log") root.fetchLogs()
       var syncing = root.storeSync.phase === "list" || root.storeSync.phase === "details"
       if (root.activeJobs() > 0 || syncing || root.view === "downloads") root.refreshStore()
     }
@@ -1026,7 +1365,7 @@ Item {
 
   PanelWindow {
     id: panel
-    visible: root.opened
+    visible: root.opened || root.reveal > 0
     anchors { top: true; bottom: true; left: true; right: true }
     color: "transparent"
     WlrLayershell.namespace: "game-manager"
@@ -1034,12 +1373,15 @@ Item {
     WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
     exclusionMode: ExclusionMode.Ignore
 
-    Rectangle { anchors.fill: parent; color: Color.menu.scrim }
+    Rectangle { anchors.fill: parent; color: Color.menu.scrim; opacity: root.reveal }
     MouseArea { anchors.fill: parent; onClicked: root.dismiss() }
 
     Rectangle {
       id: window
       anchors.centerIn: parent
+      opacity: root.reveal
+      scale: 0.94 + 0.06 * root.reveal
+      transform: Translate { y: (1 - root.reveal) * Style.space(40) }
       width: Math.min(panel.width - Style.space(48), Style.space(1720))
       height: Math.min(panel.height - Style.space(40), Style.space(1040))
       color: root.steamBg
@@ -1062,11 +1404,24 @@ Item {
           event.accepted = true
         }
         Keys.onPressed: function(event) {
+          var flick = root.view === "home" ? homeView : (root.view === "settings" ? prefsView : null)
+          var step = 0
+          if (event.key === Qt.Key_PageDown) step = 0.85
+          else if (event.key === Qt.Key_PageUp) step = -0.85
+          else if (event.key === Qt.Key_Down) step = 0.15
+          else if (event.key === Qt.Key_Up) step = -0.15
+          if (flick && step !== 0 && !(event.modifiers & Qt.AltModifier)) {
+            var limit = Math.max(0, flick.contentHeight - flick.height)
+            flick.contentY = Math.max(0, Math.min(limit, flick.contentY + step * flick.height))
+            event.accepted = true
+            return
+          }
           if (event.modifiers & Qt.AltModifier) {
             if (event.key === Qt.Key_1) root.view = "home"
             else if (event.key === Qt.Key_2) root.view = "library"
             else if (event.key === Qt.Key_3) root.view = "store"
             else if (event.key === Qt.Key_4) root.view = "downloads"
+            else if (event.key === Qt.Key_5) root.view = "settings"
             else return
             event.accepted = true
           }
@@ -1131,8 +1486,47 @@ Item {
               }
             }
             Item { Layout.fillWidth: true }
+            Rectangle {
+              visible: root.pausedByUs
+              Layout.preferredHeight: Style.space(30)
+              Layout.preferredWidth: pausedRow.implicitWidth + Style.space(22)
+              radius: height / 2
+              color: Util.alpha(root.steamBlue, 0.16)
+              border.width: 1
+              border.color: root.steamBlue
+              Row {
+                id: pausedRow
+                anchors.centerIn: parent
+                spacing: Style.space(8)
+                Text {
+                  text: "\uf04c"
+                  color: root.steamBlue
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.bodySmall
+                  anchors.verticalCenter: parent.verticalCenter
+                  SequentialAnimation on opacity {
+                    running: root.pausedByUs
+                    loops: Animation.Infinite
+                    NumberAnimation { to: 0.35; duration: 700; easing.type: Easing.InOutSine }
+                    NumberAnimation { to: 1; duration: 700; easing.type: Easing.InOutSine }
+                  }
+                }
+                Text {
+                  text: "PAUSED  ·  " + root.pausedNames
+                  color: root.steamText
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                  font.bold: true
+                  font.letterSpacing: 0.8
+                  elide: Text.ElideRight
+                  width: Math.min(implicitWidth, Style.space(220))
+                  anchors.verticalCenter: parent.verticalCenter
+                }
+              }
+            }
             Text {
-              text: root.protonReady ? "\uf00c  Proton ready" : "\uf071  Proton missing"
+              visible: !root.protonReady
+              text: "\uf071  Proton missing"
               color: root.protonReady ? root.steamMuted : root.steamUrgent
               font.family: root.fontFamily
               font.pixelSize: Style.font.bodySmall
@@ -1151,6 +1545,28 @@ Item {
                 running: root.opened
                 triggeredOnStart: true
                 onTriggered: clock.text = Qt.formatTime(new Date(), "hh:mm")
+              }
+            }
+            Rectangle {
+              Layout.preferredWidth: Style.space(36)
+              Layout.preferredHeight: Style.space(36)
+              radius: height / 2
+              color: root.view === "settings" ? root.steamBlue : (gearMouse.containsMouse ? root.steamHover : "transparent")
+              Text {
+                anchors.centerIn: parent
+                text: "\uf013"
+                color: root.view === "settings" ? root.steamOnAccent : root.steamText
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.title
+                rotation: gearMouse.containsMouse ? 60 : 0
+                Behavior on rotation { NumberAnimation { duration: 300; easing.type: Easing.OutCubic } }
+              }
+              MouseArea {
+                id: gearMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.view = "settings"
               }
             }
             Rectangle {
@@ -1267,7 +1683,7 @@ Item {
                     spacing: Style.space(12)
                     property var hero: parent.parent.hero
                     Text {
-                      text: parent.hero && parent.hero.running ? "\uf111  NOW PLAYING" : (parent.hero && parent.hero.lastPlayed ? "CONTINUE PLAYING" : "READY TO PLAY")
+                      text: parent.hero && parent.hero.running ? (parent.hero.paused ? "\uf04c  PAUSED" : "\uf111  NOW PLAYING") : (parent.hero && parent.hero.lastPlayed ? "CONTINUE PLAYING" : "READY TO PLAY")
                       color: root.steamBlue
                       font.family: root.fontFamily
                       font.pixelSize: Style.font.bodySmall
@@ -1308,9 +1724,9 @@ Item {
                       topPadding: Style.space(6)
                       PlayButton {
                         property var hero: parent.parent.hero
-                        caption: hero && hero.running ? "PLAYING" : "PLAY"
-                        enabled: !root.busy && !!hero && !hero.running
-                        onClicked: root.play(hero.id)
+                        caption: hero && hero.running ? "RESUME" : "PLAY"
+                        enabled: !root.busy && !!hero
+                        onClicked: hero.running ? root.dismiss() : root.play(hero.id)
                       }
                       PlayButton {
                         property var hero: parent.parent.hero
@@ -1326,6 +1742,14 @@ Item {
                         glyph: "\uf00d"
                         primary: false
                         onClicked: root.run("stop", { id: hero.id })
+                      }
+                      PlayButton {
+                        property var hero: parent.parent.hero
+                        visible: !!hero && hero.running
+                        caption: "FORCE CLOSE"
+                        glyph: "\uf0e7"
+                        primary: false
+                        onClicked: root.run("kill", { id: hero.id })
                       }
                     }
                   }
@@ -1544,8 +1968,10 @@ Item {
                     required property string year
                     required property string size
                     required property string installed
+                    required property string edition
                     width: Style.space(150)
                     label: title
+                    tag: edition
                     art: cover
                     subtitle: [year, size].filter(function(part) { return part !== "" }).join("  ·  ")
                     badge: root.installedId(slug) !== "" ? "OWNED" : ""
@@ -1761,8 +2187,11 @@ Item {
               visible: root.selectedId !== "" && root.current() !== null
 
               Item {
+                id: libraryHero
+                property bool compact: root.page !== "overview"
                 Layout.fillWidth: true
-                Layout.preferredHeight: Style.space(300)
+                Layout.preferredHeight: compact ? Style.space(160) : Style.space(300)
+                Behavior on Layout.preferredHeight { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
                 clip: true
                 Rectangle {
                   anchors.fill: parent
@@ -1791,8 +2220,10 @@ Item {
                   anchors.margins: Style.space(26)
                   spacing: Style.space(22)
                   Rectangle {
-                    width: Style.space(150)
-                    height: Style.space(225)
+                    id: libraryCover
+                    height: libraryHero.compact ? Style.space(108) : Style.space(225)
+                    width: Math.round(height / 1.5)
+                    Behavior on height { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
                     radius: root.steamRadius + Style.space(4)
                     color: root.tint(root.current() ? root.current().name : "")
                     clip: true
@@ -1807,7 +2238,7 @@ Item {
                   }
                   Column {
                     anchors.bottom: parent.bottom
-                    width: parent.width - Style.space(172)
+                    width: parent.width - libraryCover.width - Style.space(22)
                     spacing: Style.space(8)
                     Text {
                       text: root.current() && root.current().running ? "\uf111  NOW PLAYING" : "READY TO PLAY"
@@ -1846,9 +2277,9 @@ Item {
                 Layout.bottomMargin: Style.space(10)
                 spacing: Style.space(10)
                 PlayButton {
-                  caption: root.current() && root.current().running ? "PLAYING" : "PLAY"
-                  enabled: !root.busy && !!root.current() && !root.current().running
-                  onClicked: root.play(root.selectedId)
+                  caption: root.current() && root.current().running ? "RESUME" : "PLAY"
+                  enabled: !root.busy && !!root.current()
+                  onClicked: root.current().running ? root.dismiss() : root.play(root.selectedId)
                 }
                 PlayButton {
                   caption: "QUIT"
@@ -1856,6 +2287,13 @@ Item {
                   primary: false
                   enabled: !root.busy && !!root.current() && root.current().running
                   onClicked: root.run("stop", { id: root.selectedId })
+                }
+                PlayButton {
+                  visible: !!root.current() && root.current().running
+                  caption: "FORCE CLOSE"
+                  glyph: "\uf0e7"
+                  primary: false
+                  onClicked: root.run("kill", { id: root.selectedId })
                 }
                 Item { width: Style.space(6); height: 1 }
                 Chip {
@@ -1909,7 +2347,10 @@ Item {
                 TabLabel {
                   caption: "Log"
                   active: root.page === "log"
-                  onClicked: root.page = "log"
+                  onClicked: {
+                    root.page = "log"
+                    root.fetchLogs()
+                  }
                 }
                 Item { Layout.fillWidth: true }
                 Text {
@@ -2098,6 +2539,7 @@ Item {
                               rows.push(["Played", game.playtime > 0 ? root.hours(game.playtime) : "Not yet"])
                               rows.push(["Display", (game.fullscreen ? "Fullscreen" : "Windowed") + " · " + game.resolution])
                               rows.push(["Files", root.missingCount() === 0 ? "All present" : root.missingCount() + " missing"])
+                              if (game.editionLabel) rows.push(["Edition", game.editionLabel])
                               rows.push(["Folder", game.installDir.replace(/^\/home\/[^/]+/, "~")])
                               var flat = []
                               for (var i = 0; i < rows.length; i++) flat.push(rows[i][0], rows[i][1])
@@ -2360,48 +2802,111 @@ Item {
                 ColumnLayout {
                   anchors.fill: parent
                   visible: root.page === "log"
-                  spacing: Style.space(8)
+                  spacing: Style.space(10)
+                  Flow {
+                    Layout.fillWidth: true
+                    spacing: Style.space(8)
+                    SelectPill {
+                      caption: "Game output"
+                      active: root.logKind === "launch"
+                      onClicked: { root.logKind = "launch"; root.logLines = []; root.fetchLogs() }
+                    }
+                    SelectPill {
+                      caption: "Proton"
+                      active: root.logKind === "proton"
+                      onClicked: { root.logKind = "proton"; root.logLines = []; root.fetchLogs() }
+                    }
+                    SelectPill {
+                      caption: "Activity"
+                      active: root.logKind === "activity"
+                      onClicked: { root.logKind = "activity"; root.logLines = []; root.fetchLogs() }
+                    }
+                    Item { width: Style.space(10); height: 1 }
+                    Row {
+                      spacing: Style.space(8)
+                      height: Style.space(32)
+                      Switch {
+                        anchors.verticalCenter: parent.verticalCenter
+                        checked: root.logErrors
+                        onToggled: { root.logErrors = !root.logErrors; root.fetchLogs() }
+                      }
+                      Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: "Problems only"
+                        color: root.steamText
+                        font.family: root.fontFamily
+                        font.pixelSize: Style.font.bodySmall
+                      }
+                    }
+                  }
                   Rectangle {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     radius: root.steamRadius
-                    color: root.steamCard
+                    color: Util.alpha("#000000", 0.28)
                     border.width: 1
                     border.color: root.steamLine
                     clip: true
-                    Flickable {
-                      id: logFlick
+                    ListView {
+                      id: logList
                       anchors.fill: parent
-                      anchors.margins: Style.space(10)
-                      contentWidth: width
-                      contentHeight: logView.implicitHeight
+                      anchors.margins: Style.space(12)
                       clip: true
-                      Text {
-                        id: logView
-                        width: logFlick.width
-                        wrapMode: Text.WordWrap
-                        color: root.steamMuted
+                      model: root.logLines
+                      boundsBehavior: Flickable.StopAtBounds
+                      delegate: Text {
+                        required property var modelData
+                        width: logList.width
+                        text: String(modelData)
+                        wrapMode: Text.WrapAnywhere
+                        color: root.lineColor(String(modelData))
                         font.family: Style.font.family
                         font.pixelSize: Style.font.bodySmall
-                        text: ""
+                        topPadding: 1
+                        bottomPadding: 1
                       }
+                    }
+                    Text {
+                      anchors.centerIn: parent
+                      visible: root.logLines.length === 0
+                      width: parent.width - Style.space(40)
+                      horizontalAlignment: Text.AlignHCenter
+                      wrapMode: Text.WordWrap
+                      text: root.logErrors ? "No problems logged" : (root.logKind === "proton" ? "No Proton log yet. It is written while the game runs." : (root.logKind === "activity" ? "Nothing has happened with this game yet." : "No output yet. Press Play and it shows up here."))
+                      color: root.steamMuted
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.body
                     }
                   }
                   RowLayout {
                     Layout.fillWidth: true
                     spacing: Style.space(8)
-                    PlayButton {
-                      caption: "REFRESH"
-                      glyph: "\uf021"
-                      primary: false
-                      onClicked: root.refresh()
+                    Text {
+                      Layout.fillWidth: true
+                      text: root.logPath.replace(/^\/home\/[^/]+/, "~")
+                      elide: Text.ElideMiddle
+                      color: root.steamMuted
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.caption
                     }
-                    PlayButton {
-                      caption: "CLEAR"
+                    Chip {
+                      glyph: "\uf0c5"
+                      caption: "Copy"
+                      onClicked: root.copyLogs()
+                    }
+                    Chip {
+                      glyph: "\uf07c"
+                      caption: "Open folder"
+                      onClicked: root.run("open", { what: "logs" })
+                    }
+                    Chip {
                       glyph: "\uf1f8"
-                      primary: false
-                      enabled: !root.busy
-                      onClicked: root.run("log", { id: root.selectedId, clear: true })
+                      caption: "Clear"
+                      visible: root.logKind !== "activity"
+                      onClicked: {
+                        root.run("log", { id: root.selectedId, clear: true })
+                        root.logLines = []
+                      }
                     }
                   }
                 }
@@ -2435,6 +2940,292 @@ Item {
                   caption: "OPEN THE STORE"
                   glyph: "\uf07a"
                   onClicked: root.view = "store"
+                }
+              }
+            }
+          }
+
+          // ---------------------------------------------------------- settings
+          Flickable {
+            id: prefsView
+            anchors.fill: parent
+            visible: root.view === "settings"
+            clip: true
+            contentHeight: prefsColumn.implicitHeight + Style.space(60)
+            boundsBehavior: Flickable.StopAtBounds
+            Column {
+              id: prefsColumn
+              width: Math.min(prefsView.width - Style.space(60), Style.space(980))
+              x: (prefsView.width - width) / 2
+              y: Style.space(30)
+              spacing: Style.space(18)
+
+              Row {
+                spacing: Style.space(16)
+                Rectangle {
+                  width: Style.space(58)
+                  height: width
+                  radius: Style.space(14)
+                  color: root.steamCard
+                  border.width: 1
+                  border.color: root.steamLine
+                  Text {
+                    anchors.centerIn: parent
+                    text: "\uf11b"
+                    color: root.steamBlue
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.displayLarge
+                  }
+                }
+                Column {
+                  anchors.verticalCenter: parent.verticalCenter
+                  spacing: Style.space(2)
+                  Text {
+                    text: "Settings"
+                    color: root.steamText
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.displayLarge
+                    font.bold: true
+                  }
+                  Text {
+                    text: "Game Manager " + root.version + "   ·   Super + Ctrl + G opens it over any game"
+                    color: root.steamMuted
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.bodySmall
+                  }
+                }
+              }
+
+              SettingCard {
+                title: "While playing"
+                glyph: "\uf04c"
+                SettingRow {
+                  title: "Pause the game when Game Manager opens"
+                  description: "The game freezes while Game Manager is open and resumes when you close it. Time spent paused does not count as playtime."
+                  Switch { checked: root.settings.pauseOnOpen !== false; onToggled: root.setSetting("pauseOnOpen", !checked) }
+                }
+                SettingRow {
+                  title: "Notifications"
+                  description: "Tell me when a download is ready to play, or when a game closes because of a problem."
+                  Switch { checked: root.settings.notifications !== false; onToggled: root.setSetting("notifications", !checked) }
+                }
+              }
+
+              SettingCard {
+                title: "New games"
+                glyph: "\uf108"
+                SettingRow {
+                  title: "Display"
+                  description: "Fullscreen scales the game over the whole monitor."
+                  Row {
+                    spacing: Style.space(8)
+                    SelectPill { caption: "Windowed"; active: !root.settings.defaultFullscreen; onClicked: root.setSetting("defaultFullscreen", false) }
+                    SelectPill { caption: "Fullscreen"; active: !!root.settings.defaultFullscreen; onClicked: root.setSetting("defaultFullscreen", true) }
+                  }
+                }
+                Text {
+                  text: "Resolution"
+                  color: root.steamText
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.body
+                  font.bold: true
+                  topPadding: Style.space(8)
+                  bottomPadding: Style.space(8)
+                }
+                Flow {
+                  width: parent.width
+                  spacing: Style.space(8)
+                  bottomPadding: Style.space(10)
+                  Repeater {
+                    model: root.resolutions
+                    delegate: SelectPill {
+                      required property var modelData
+                      caption: String(modelData)
+                      active: root.settings.defaultResolution === modelData
+                      onClicked: root.setSetting("defaultResolution", String(modelData))
+                    }
+                  }
+                }
+                SettingRow {
+                  title: "Graphics card"
+                  description: "Automatic picks the dedicated GPU when there is one."
+                  Row {
+                    spacing: Style.space(8)
+                    SelectPill { caption: "Automatic"; active: (root.settings.defaultGpu || "auto") === "auto"; onClicked: root.setSetting("defaultGpu", "auto") }
+                    Repeater {
+                      model: root.gpus
+                      delegate: SelectPill {
+                        required property var modelData
+                        caption: modelData.name
+                        active: root.settings.defaultGpu === modelData.id
+                        onClicked: root.setSetting("defaultGpu", modelData.id)
+                      }
+                    }
+                  }
+                }
+              }
+
+              SettingCard {
+                title: "Compatibility"
+                glyph: "\uf0ad"
+                SettingRow {
+                  title: "Fix problems automatically"
+                  description: "After an install, or when a game closes right after it starts, add the DirectX files it needs and switch renderer if Vulkan failed."
+                  Switch { checked: root.settings.autoFix !== false; onToggled: root.setSetting("autoFix", !checked) }
+                }
+                Text {
+                  text: "Proton version"
+                  color: root.steamText
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.body
+                  font.bold: true
+                  topPadding: Style.space(8)
+                  bottomPadding: Style.space(8)
+                }
+                Flow {
+                  width: parent.width
+                  spacing: Style.space(8)
+                  bottomPadding: Style.space(12)
+                  SelectPill { caption: "Automatic"; active: (root.settings.proton || "auto") === "auto"; onClicked: root.setSetting("proton", "auto") }
+                  Repeater {
+                    model: root.protonVersions
+                    delegate: SelectPill {
+                      required property var modelData
+                      caption: String(modelData)
+                      active: root.settings.proton === modelData
+                      onClicked: root.setSetting("proton", String(modelData))
+                    }
+                  }
+                }
+                Repeater {
+                  model: [
+                    { name: "Steam", ok: root.setup.steam !== false, what: "steam", fix: "Set up Steam" },
+                    { name: "Proton", ok: root.setup.proton !== false, what: "proton", fix: "Install Proton" }
+                  ].concat(root.gpus.map(function(gpu) {
+                    var lib32 = root.setup.lib32 || {}
+                    return { name: "32-bit driver for " + gpu.name, ok: lib32[gpu.id] !== false, what: "drivers", fix: "Install drivers" }
+                  }))
+                  delegate: SettingRow {
+                    required property var modelData
+                    title: (modelData.ok ? "\uf00c  " : "\uf071  ") + modelData.name
+                    description: modelData.ok ? "Installed" : "Missing. Old games need this to start."
+                    Chip {
+                      visible: !modelData.ok
+                      glyph: "\uf019"
+                      caption: modelData.fix
+                      onClicked: root.run("setup", { what: modelData.what })
+                    }
+                  }
+                }
+              }
+
+              SettingCard {
+                title: "Storage"
+                glyph: "\uf07b"
+                SettingRow {
+                  title: "Games folder"
+                  description: root.gamesDir.replace(/^\/home\/[^/]+/, "~")
+                  Chip { glyph: "\uf07c"; caption: "Open"; onClicked: root.run("open", { what: "games" }) }
+                }
+                SettingRow {
+                  title: "Delete downloads after installing"
+                  description: "Keeps only the installed game. Turn off to keep the archive in ~/Games/.downloads."
+                  Switch { checked: root.settings.deleteArchives !== false; onToggled: root.setSetting("deleteArchives", !checked) }
+                }
+                SettingRow {
+                  title: "Logs"
+                  description: "Game output, Proton logs and the activity log."
+                  Chip { glyph: "\uf07c"; caption: "Open"; onClicked: root.run("open", { what: "logs" }) }
+                }
+              }
+
+              SettingCard {
+                title: "Activity"
+                glyph: "\uf1da"
+                SettingRow {
+                  title: "Everything Game Manager did"
+                  description: "Launches, installs, fixes, pauses and crashes, newest first."
+                  Row {
+                    spacing: Style.space(8)
+                    Text {
+                      anchors.verticalCenter: parent.verticalCenter
+                      text: "Problems only"
+                      color: root.steamMuted
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.bodySmall
+                    }
+                    Switch { checked: root.activityErrors; onToggled: root.activityErrors = !root.activityErrors }
+                  }
+                }
+                Rectangle {
+                  width: parent.width
+                  height: Math.min(Style.space(360), activityList.contentHeight + Style.space(20))
+                  radius: root.steamRadius
+                  color: Util.alpha("#000000", 0.22)
+                  clip: true
+                  ListView {
+                    id: activityList
+                    anchors.fill: parent
+                    anchors.margins: Style.space(10)
+                    clip: true
+                    boundsBehavior: Flickable.StopAtBounds
+                    model: root.activity.filter(function(row) { return !root.activityErrors || row.level === "warn" || row.level === "error" }).slice().reverse()
+                    delegate: Row {
+                      required property var modelData
+                      width: activityList.width
+                      spacing: Style.space(12)
+                      topPadding: Style.space(3)
+                      bottomPadding: Style.space(3)
+                      Text {
+                        width: Style.space(96)
+                        text: root.when(modelData.t)
+                        color: root.steamMuted
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.caption
+                      }
+                      Rectangle {
+                        width: Style.space(8)
+                        height: width
+                        radius: width / 2
+                        anchors.verticalCenter: parent.verticalCenter
+                        color: modelData.level === "error" ? root.steamUrgent : (modelData.level === "warn" ? Qt.lighter(root.steamBlue, 1.3) : root.steamBlue)
+                      }
+                      Text {
+                        width: parent.width - Style.space(140)
+                        text: modelData.message
+                        wrapMode: Text.WordWrap
+                        color: modelData.level === "error" ? root.steamUrgent : root.steamText
+                        font.family: root.fontFamily
+                        font.pixelSize: Style.font.bodySmall
+                      }
+                    }
+                    Text {
+                      anchors.centerIn: parent
+                      visible: activityList.count === 0
+                      text: root.activityErrors ? "No problems so far" : "Nothing yet"
+                      color: root.steamMuted
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.body
+                    }
+                  }
+                }
+              }
+
+              SettingCard {
+                title: "About"
+                glyph: "\uf05a"
+                SettingRow {
+                  title: "Game Manager " + root.version
+                  description: "Store, library and one-click install for Windows games on Omarchy. Games in the store are highly compressed editions."
+                  Row {
+                    spacing: Style.space(8)
+                    Chip { glyph: "\uf004"; caption: "Donate"; onClicked: Qt.openUrlExternally("https://ko-fi.com/devshubh") }
+                    Chip { glyph: "\uf09b"; caption: "GitHub"; onClicked: Qt.openUrlExternally("https://github.com/shubharthaksangharsha/game-manager") }
+                  }
+                }
+                SettingRow {
+                  title: "Keyboard"
+                  description: "Super + Ctrl + G open or close   ·   Alt + 1 to 5 switch pages   ·   Esc go back"
                 }
               }
             }
@@ -2526,7 +3317,7 @@ Item {
                       if (sync.phase === "list") return "Reading the catalog " + (sync.done || 0) + "/" + (sync.total || "?")
                       if (sync.phase === "details") return "Reading sizes " + (sync.done || 0) + "/" + (sync.total || "?")
                       if (sync.phase === "error") return "The last refresh failed"
-                      return "From oldgamesdownload.com"
+                      return "Highly compressed editions"
                     }
                     color: root.steamMuted
                     font.family: root.fontFamily
@@ -2624,12 +3415,14 @@ Item {
                   required property string job
                   required property real progress
                   required property bool purchase
+                  required property string edition
                   width: storeGrid.cellWidth
                   height: storeGrid.cellHeight
                   CoverTile {
                     width: parent.width - Style.space(18)
                     y: Style.space(6)
                     label: parent.title
+                    tag: parent.edition
                     art: parent.cover
                     selected: root.storeSelected === parent.slug
                     subtitle: [parent.year, parent.purchase ? "Still sold" : parent.size].filter(function(part) { return part !== "" }).join("  ·  ")
@@ -2755,6 +3548,37 @@ Item {
                     font.family: root.fontFamily
                     font.pixelSize: Style.font.bodySmall
                     wrapMode: Text.WordWrap
+                  }
+                  Rectangle {
+                    x: Style.space(20)
+                    visible: !!storeDetailColumn.game && !!storeDetailColumn.game.editionLabel
+                    width: editionRow.implicitWidth + Style.space(18)
+                    height: Style.space(26)
+                    radius: Style.space(6)
+                    color: Util.alpha(root.steamBlue, 0.14)
+                    border.width: 1
+                    border.color: Util.alpha(root.steamBlue, 0.6)
+                    Row {
+                      id: editionRow
+                      anchors.centerIn: parent
+                      spacing: Style.space(6)
+                      Text {
+                        text: "\uf1c6"
+                        color: root.steamBlue
+                        font.family: root.fontFamily
+                        font.pixelSize: Style.font.caption
+                        anchors.verticalCenter: parent.verticalCenter
+                      }
+                      Text {
+                        text: storeDetailColumn.game ? String(storeDetailColumn.game.editionLabel || "").toUpperCase() : ""
+                        color: root.steamBlue
+                        font.family: root.fontFamily
+                        font.pixelSize: Style.font.caption
+                        font.bold: true
+                        font.letterSpacing: 0.8
+                        anchors.verticalCenter: parent.verticalCenter
+                      }
+                    }
                   }
 
                   Column {
@@ -3213,6 +4037,72 @@ Item {
           anchors.fill: parent
           cursorShape: Qt.PointingHandCursor
           onClicked: root.lightbox = ""
+        }
+      }
+    }
+  }
+
+  PanelWindow {
+    id: toastPanel
+    visible: root.toastReveal > 0
+    anchors.top: true
+    implicitWidth: Style.space(460)
+    implicitHeight: Style.space(110)
+    color: "transparent"
+    WlrLayershell.namespace: "game-manager-toast"
+    WlrLayershell.layer: WlrLayer.Overlay
+    WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+    exclusionMode: ExclusionMode.Ignore
+    mask: Region {}
+
+    Rectangle {
+      id: toastCard
+      anchors.horizontalCenter: parent.horizontalCenter
+      y: Style.space(16) - (1 - root.toastReveal) * Style.space(40)
+      opacity: root.toastReveal
+      width: Math.min(parent.width - Style.space(20), toastRow.implicitWidth + Style.space(40))
+      height: Style.space(68)
+      radius: height / 2
+      color: root.steamBg
+      border.width: 1
+      border.color: root.steamBlue
+      Row {
+        id: toastRow
+        anchors.verticalCenter: parent.verticalCenter
+        x: Style.space(14)
+        spacing: Style.space(14)
+        Rectangle {
+          width: Style.space(42)
+          height: width
+          radius: width / 2
+          color: root.steamBlue
+          anchors.verticalCenter: parent.verticalCenter
+          Text {
+            anchors.centerIn: parent
+            text: root.toastGlyph
+            color: root.steamOnAccent
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.title
+          }
+        }
+        Column {
+          anchors.verticalCenter: parent.verticalCenter
+          spacing: 2
+          Text {
+            text: root.toastTitle
+            color: root.steamText
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.subtitle
+            font.bold: true
+          }
+          Text {
+            text: root.toastText
+            color: root.steamMuted
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.bodySmall
+            elide: Text.ElideRight
+            width: Math.min(implicitWidth, Style.space(340))
+          }
         }
       }
     }
