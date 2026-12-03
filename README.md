@@ -35,6 +35,15 @@ to pick another one, and click the GPU to switch cards. Only the real GPUs in
 this machine are listed. Each game shows its developer, publisher, release
 year, genre, playtime and screenshots.
 
+**Which screen the game covers.** Fullscreen scales the game over the monitor
+that is focused when you press Play. With two monitors, focus the one you want
+the game on first. The game stays windowed underneath and Hyprland stretches
+that window, because several games draw only a small square in the corner when
+their own fullscreen mode is turned on. The resolution setting changes the
+picture size only for games that store it in a config file Game Manager
+understands. For the others it changes the window size, which is then stretched
+over the monitor either way.
+
 ![Library](docs/library.jpg)
 
 **Store.** 4,094 classic Windows games with cover, size, year, genre, About
