@@ -1571,7 +1571,13 @@ def run_setup(setup: Path, game_id: str) -> Path | None:
                 stat = path.stat()
             except OSError:
                 continue
-            if stat.st_mtime >= started - 5 and stat.st_size > 150_000 and not store.SKIP_EXE.search(path.name):
+            try:
+                parts = {part.lower() for part in path.relative_to(folder).parent.parts}
+            except ValueError:
+                parts = set()
+            if parts & store.SKIP_DIRS:
+                continue
+            if stat.st_mtime >= started - 5 and stat.st_size > 150_000 and not store.SKIP_EXE.search(path.stem):
                 found.append((stat.st_size, path))
     found.sort(reverse=True)
     return found[0][1] if found else None

@@ -57,9 +57,10 @@ REDIST_NAMES = (
 )
 SKIP_EXE = re.compile(
     r"(setup|install|unins|uninst|config|dxsetup|dxwebsetup|vcredist|dotnet|redist|crash|report|"
-    r"update|patch|regist|autorun|keygen|ereg|directx|physx|benchmark|editor|server|unwise)",
+    r"update|patch|regist|autorun|keygen|ereg|directx|physx|benchmark|editor|server|unwise|^net$|^msxml)",
     re.I,
 )
+SKIP_DIRS = {"redist", "_commonredist", "commonredist", "directx", "support", "dotnet", "vcredist", "prereq", "prereqs"}
 ACTIVE_JOB_STATES = ("queued", "resolving", "downloading", "installing", "setup", "fixing")
 
 
@@ -680,11 +681,32 @@ def find_exe(folder: Path, steps: list[str]) -> tuple[str, Path | None]:
         for path in exes:
             if path.name.lower() == name and not re.search(r"setup|install", name):
                 return "game", path
-    games = [path for path in exes if not SKIP_EXE.search(path.name) and path.stat().st_size > 150_000]
+
+    def in_skip_dir(path: Path) -> bool:
+        try:
+            parts = {part.lower() for part in path.relative_to(folder).parent.parts}
+        except ValueError:
+            parts = set()
+        return bool(parts & SKIP_DIRS)
+
+    setups = [
+        path
+        for path in exes
+        if not in_skip_dir(path) and re.fullmatch(r"(setup|install|autorun)\w*\.exe", path.name, re.I)
+    ]
+    is_disc_root = folder.name.lower() == "disc" or any((folder / name).is_file() for name in ("autorun.inf", "data1.bin", "data1.cab", "setup.exe"))
+    if is_disc_root and setups:
+        setups.sort(key=lambda path: (len(path.relative_to(folder).parts), path.name.lower() != "setup.exe"))
+        return "setup", setups[0]
+
+    games = [
+        path
+        for path in exes
+        if not in_skip_dir(path) and not SKIP_EXE.search(path.stem) and path.stat().st_size > 150_000
+    ]
     if games:
         games.sort(key=lambda path: (len(path.relative_to(folder).parts) > 3, -path.stat().st_size))
         return "game", games[0]
-    setups = [path for path in exes if re.fullmatch(r"(setup|install|autorun)\w*\.exe", path.name, re.I)]
     if setups:
         setups.sort(key=lambda path: (len(path.relative_to(folder).parts), path.name.lower() != "setup.exe"))
         return "setup", setups[0]
