@@ -2020,11 +2020,14 @@ def cover_window(game: dict, monitor_name: str = "") -> None:
         want_fullscreen = bool(game.get("fullscreen"))
         target_mon_id = (monitor or {}).get("id")
         needs_move = target_mon_id is not None and client.get("monitor") != target_mon_id
+        client_mode = 2 if is_gamescope else 0
         if want_fullscreen:
             needs_place = (
-                (not is_gamescope and not client.get("floating"))
+                not announced
+                or (not is_gamescope and not client.get("floating"))
                 or needs_move
                 or client.get("fullscreen") != 2
+                or client.get("fullscreenClient") != client_mode
             )
             if needs_place:
                 if not is_gamescope and not client.get("floating"):
@@ -2032,7 +2035,6 @@ def cover_window(game: dict, monitor_name: str = "") -> None:
                 if monitor and monitor.get("name") and needs_move:
                     hypr_dispatch(f'hl.dsp.window.move({{ window = "{target}", monitor = "{monitor["name"]}" }})')
                 hypr_dispatch(f'hl.dsp.focus({{ window = "{target}" }})')
-                client_mode = 2 if is_gamescope else 0
                 hypr_dispatch(
                     'hl.dsp.window.fullscreen_state({ window = "'
                     + target
