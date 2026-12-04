@@ -46,7 +46,7 @@ ok "~/.local/bin/game-manager"
 step "Omarchy plugin"
 mkdir -p "$PLUGIN_DIR"
 if [[ $APP_DIR != "$(cd "$PLUGIN_DIR" && pwd)" ]]; then
-  cp "$APP_DIR/manifest.json" "$APP_DIR/GameManager.qml" "$APP_DIR/game_manager.py" "$APP_DIR/store.py" "$PLUGIN_DIR/"
+  cp "$APP_DIR/manifest.json" "$APP_DIR/GameManager.qml" "$APP_DIR/game_manager.py" "$APP_DIR/store.py" "$APP_DIR/semantic.py" "$PLUGIN_DIR/"
   mkdir -p "$PLUGIN_DIR/docs"
   cp "$APP_DIR/docs/icon.svg" "$PLUGIN_DIR/docs/"
 fi

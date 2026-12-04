@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  <a href="https://ko-fi.com/devshubh"><img src="https://img.shields.io/badge/Donate-Buy%20me%20a%20coffee-ff5e5b?logo=kofi&logoColor=white" alt="Donate on Ko-fi"></a>
+  <a href="https://ko-fi.com/devshubh"><img src="docs/donate.svg" alt="Buy me a coffee on Ko-fi"></a>
 </p>
 
 ![Home](docs/home.jpg)
@@ -47,15 +47,17 @@ over the monitor either way.
 ![Library](docs/library.jpg)
 
 **Store.** 4,094 classic Windows games with cover, size, year, genre, About
-text and screenshots. Search it or filter by genre. These are highly compressed
-editions, so each one carries a **Highly compressed** tag.
+text and screenshots. Search by name (including punctuation-free queries like
+`spiderman`), use **AI Search** (Gemini semantic embeddings) to describe what
+you want to play, or filter by genre. These are highly compressed editions, so
+each one carries a **Highly compressed** tag.
 
 ![Store](docs/store.jpg)
 
-**Install.** Downloads from MediaFire and resumes if the download stops.
-Unpacks zip, 7z, rar and iso files, runs the setup if the game has one, and
-adds the game to the library. **Downloads** shows progress, speed, pause and
-resume.
+**Install.** Downloads from MediaFire or MEGA (with automatic fallback and
+resume). Unpacks zip, 7z, rar and iso files, runs the setup if the game has
+one, and adds the game to the library with fullscreen enabled by default.
+**Downloads** shows progress, speed, pause and resume.
 
 **Check & fix.** Looks for anything that stops a game from starting:
 - Steam, Proton and the 32-bit graphics driver;
@@ -128,9 +130,12 @@ in `~/Games` stay where they are.
 | Keys | Action |
 | --- | --- |
 | Super + Ctrl + G | Open or close Game Manager, and pause or resume the game |
-| Alt + 1 … 5 | Home, Library, Store, Downloads, Settings |
-| Page Up / Page Down, ↑ / ↓ | Scroll Home and Settings |
-| Esc | Close the screenshot, menu or store page, then Game Manager |
+| Type anything / `/` / `Ctrl + F` | Start searching immediately |
+| `Tab` / `Shift + Tab` | Cycle focus across search, content, detail panel, and navigation |
+| `Ctrl + Tab` / `Alt + 1 … 5` | Switch between Home, Library, Store, Downloads, and Settings |
+| Arrow keys / `Enter` | Navigate games, grids, and tabs; play or open selected item |
+| Page Up / Page Down | Scroll Home and Settings |
+| Esc | Clear search, close screenshot/menu/store page, or dismiss Game Manager |
 
 ## Where things go
 

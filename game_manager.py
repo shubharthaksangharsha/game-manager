@@ -23,6 +23,7 @@ from pathlib import Path
 # A __pycache__ folder inside the plugin directory makes the shell reload the plugin.
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import semantic  # noqa: E402
 import store  # noqa: E402
 
 CONFIG_DIR = Path.home() / ".config" / "game-manager"
@@ -34,7 +35,7 @@ DEFAULT_SETTINGS = {
     "autoFix": True,
     "deleteArchives": True,
     "notifications": True,
-    "defaultFullscreen": False,
+    "defaultFullscreen": True,
     "defaultResolution": "1024x768",
     "defaultGpu": "auto",
     "proton": "auto",
@@ -185,16 +186,22 @@ def gemini_keys() -> list[str]:
 
     for name in ("GEMINI_API_KEYS", "GEMINI_API_KEY"):
         add(os.environ.get(name, ""))
-    try:
-        for line in GEMINI_ENV.read_text().splitlines():
-            line = line.strip()
-            if not line or line.startswith("#") or "=" not in line:
-                continue
-            name, _, value = line.partition("=")
-            if name.strip() in ("GEMINI_API_KEYS", "GEMINI_API_KEY"):
-                add(value)
-    except OSError:
-        pass
+    for env_path in (
+        CONFIG_DIR / "gemini.env",
+        GEMINI_ENV,
+        Path.home() / "apsara-dark" / "backend" / ".env",
+        Path.home() / "apsara-dark" / "local.properties",
+    ):
+        try:
+            for line in env_path.read_text().splitlines():
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                name, _, value = line.partition("=")
+                if name.strip() in ("GEMINI_API_KEYS", "GEMINI_API_KEY"):
+                    add(value)
+        except OSError:
+            pass
     return keys
 
 
@@ -440,7 +447,7 @@ def default_library() -> dict:
                 "id": "matrix-path-of-neo",
                 "name": "The Matrix: Path of Neo",
                 "exe": str(matrix / "Matrix Path Of Neo.exe"),
-                "fullscreen": False,
+                "fullscreen": True,
                 "resolution": "1024x768",
                 "gpu": "nvidia",
                 "dllOverrides": "d3dx9_27=n",
@@ -460,7 +467,7 @@ def default_library() -> dict:
                 "id": "ultimate-spider-man",
                 "name": "Ultimate Spider-Man",
                 "exe": str(spider / "USM.exe"),
-                "fullscreen": False,
+                "fullscreen": True,
                 "resolution": "1024x768",
                 "gpu": "nvidia",
                 "dllOverrides": "d3dx9_24=n",
@@ -1160,30 +1167,70 @@ def public_job(job: dict) -> dict:
     }
 
 
+def _norm_tokens(text: str) -> tuple[str, str]:
+    spaced = re.sub(r"[^a-z0-9]+", " ", text.lower()).strip()
+    collapsed = spaced.replace(" ", "")
+    return spaced, collapsed
+
+
 def cmd_store(body: dict) -> int:
     catalog = store.load_catalog()
     sync = store.sync_state()
     if not catalog and not store.sync_running():
         self_command("--sync-store")
         sync = {"phase": "list", "done": 0, "total": 0}
-    query = re.sub(r"[^a-z0-9]+", " ", str(body.get("query") or "").lower()).strip()
+    raw_query = str(body.get("query") or "").strip()
+    query_spaced, query_collapsed = _norm_tokens(raw_query)
     genre = str(body.get("genre") or "")
     offset = max(0, int(body.get("offset") or 0))
-    limit = max(1, min(240, int(body.get("limit") or 120)))
+    limit = max(1, min(2000, int(body.get("limit") or 120)))
+    use_semantic = bool(body.get("semantic", True))
+    keys = gemini_keys()
+    sem_state = semantic.sync_state()
+    sem_slugs, _ = semantic.load_index()
+    if catalog and keys and not sem_slugs and not semantic.index_running():
+        self_command("--index-semantic")
+        sem_state = {"phase": "indexing", "done": 0, "total": len(catalog)}
+
     library = load_library()
     installed = {game["store"]: game["id"] for game in library["games"] if game.get("store")}
     jobs = {job["slug"]: job for job in store.load_jobs()}
-    matches = []
+    by_slug = {entry["slug"]: entry for entry in catalog}
+    matches: list[dict] = []
+    matched_slugs: set[str] = set()
     for entry in catalog:
         if genre and genre not in (entry.get("genres") or []):
             continue
-        if query:
-            name = re.sub(r"[^a-z0-9]+", " ", entry["title"].lower())
-            if not all(word in name for word in query.split()):
+        if query_spaced:
+            name_spaced, name_collapsed = _norm_tokens(entry["title"])
+            words_ok = all(word in name_spaced for word in query_spaced.split())
+            collapsed_ok = bool(query_collapsed and query_collapsed in name_collapsed)
+            if not words_ok and not collapsed_ok:
                 continue
         matches.append(entry)
-    if query:
-        matches.sort(key=lambda entry: (not entry["title"].lower().startswith(query), entry["title"].lower()))
+        matched_slugs.add(entry["slug"])
+
+    semantic_scores: dict[str, float] = {}
+    if query_spaced:
+        matches.sort(
+            key=lambda entry: (
+                not entry["title"].lower().startswith(raw_query.lower()),
+                not _norm_tokens(entry["title"])[1].startswith(query_collapsed),
+                entry["title"].lower(),
+            )
+        )
+        if use_semantic and keys and sem_slugs:
+            for hit_slug, score in semantic.search(raw_query, keys, limit=80):
+                semantic_scores[hit_slug] = score
+                if hit_slug in matched_slugs:
+                    continue
+                entry = by_slug.get(hit_slug)
+                if entry is None:
+                    continue
+                if genre and genre not in (entry.get("genres") or []):
+                    continue
+                matches.append(entry)
+                matched_slugs.add(hit_slug)
     elif body.get("featured"):
         import random
 
@@ -1191,14 +1238,28 @@ def cmd_store(body: dict) -> int:
         pool = [entry for entry in matches if entry.get("cover")]
         sample = picker.sample(pool, min(len(pool), limit * 3))
         matches = [entry for entry in sample if not (store.cached_detail(entry["slug"]) or {}).get("purchase")]
+
+    items = []
+    for entry in matches[offset : offset + limit]:
+        item = store_item(entry, installed, jobs)
+        if entry["slug"] in semantic_scores:
+            item["semanticScore"] = round(semantic_scores[entry["slug"]], 3)
+        items.append(item)
     genres = sorted({name for entry in catalog for name in entry.get("genres") or []})
     return ok(
         {
             "total": len(matches),
             "catalogSize": len(catalog),
-            "items": [store_item(entry, installed, jobs) for entry in matches[offset : offset + limit]],
+            "items": items,
             "genres": genres,
             "sync": {key: sync.get(key) for key in ("phase", "done", "total")},
+            "semantic": {
+                "available": bool(keys),
+                "indexed": len(sem_slugs),
+                "phase": sem_state.get("phase") or ("done" if sem_slugs else "idle"),
+                "done": sem_state.get("done") or len(sem_slugs),
+                "total": sem_state.get("total") or len(catalog),
+            },
             "jobs": [public_job(job) for job in jobs.values()],
         }
     )
@@ -1315,12 +1376,22 @@ def install_worker(slug: str, file_name: str) -> None:
         if chosen is None:
             raise store.InstallError("This game has no Windows download")
         links = store.mirror_links(chosen["url"])
-        if not links.get("mediafire"):
-            raise store.InstallError("This file only has a MEGA mirror, which the installer cannot download yet.")
+        if not links.get("mediafire") and not links.get("mega"):
+            raise store.InstallError("This file has no MediaFire or MEGA mirror link.")
         archive = store.DOWNLOAD_DIR / chosen["name"]
         if not archive.is_file():
             job.set(state="downloading", message="Downloading", total=chosen.get("bytes") or 0)
-            store.download(lambda: store.mediafire_direct(links["mediafire"]), archive, job, chosen.get("bytes") or 0)
+            if links.get("mediafire"):
+                try:
+                    store.download(lambda: store.mediafire_direct(links["mediafire"]), archive, job, chosen.get("bytes") or 0)
+                except store.InstallError:
+                    if not links.get("mega"):
+                        raise
+                    archive.with_name(archive.name + ".part").unlink(missing_ok=True)
+                    job.set(state="downloading", message="MediaFire unavailable, using MEGA", received=0)
+                    store.mega_download(links["mega"], archive, job, chosen.get("bytes") or 0)
+            else:
+                store.mega_download(links["mega"], archive, job, chosen.get("bytes") or 0)
         job.set(state="installing", message="Unpacking", progress=0, speed=0)
         target = store.extract(archive, GAMES_DIR / folder_name(title), job)
         steps = []
@@ -1519,7 +1590,7 @@ def focused_monitor() -> dict | None:
     return monitors[0] if monitors else None
 
 
-def launch_command(game: dict, proton: Path, exe: Path) -> list[str]:
+def launch_command(game: dict, proton: Path, exe: Path, monitor: dict | None = None) -> list[str]:
     command = [str(proton), "run", exe.name]
     if not game.get("fullscreen"):
         return command
@@ -1527,10 +1598,12 @@ def launch_command(game: dict, proton: Path, exe: Path) -> list[str]:
     if not gamescope:
         return command
     width, height = game_size(game)
-    wrapped = [gamescope, "-f", "-w", str(width), "-h", str(height), "--scaler", "stretch"]
-    monitor = focused_monitor()
-    if monitor and monitor.get("name"):
-        wrapped += ["-O", str(monitor["name"])]
+    wrapped = [gamescope, "-f", "--force-windows-fullscreen", "-w", str(width), "-h", str(height), "-S", "stretch"]
+    if monitor and monitor.get("width") and monitor.get("height"):
+        scale = float(monitor.get("scale") or 1.0)
+        out_w = max(1, int(round(float(monitor["width"]) / scale)))
+        out_h = max(1, int(round(float(monitor["height"]) / scale)))
+        wrapped += ["-W", str(out_w), "-H", str(out_h)]
     return wrapped + ["--", *command]
 
 
@@ -1557,13 +1630,8 @@ def window_matches(client: dict, exe_name: str, title_hint: str, pids: set[int])
     return bool(title_hint and title_hint in title.lower())
 
 
-def cover_window(game: dict) -> None:
-    """Scale the game window over the monitor the user is looking at.
-
-    The game stays windowed underneath. Hyprland covers the monitor without
-    telling the game to switch into its own fullscreen mode, which is what
-    left the picture as a small square in the corner.
-    """
+def cover_window(game: dict, monitor_name: str = "") -> None:
+    """Place the game window on the target monitor and force full-screen scaling."""
     exe_name = Path(game.get("exe") or "").name
     title_hint = str(game.get("name") or "").lower()
     deadline = time.time() + 25
@@ -1580,19 +1648,23 @@ def cover_window(game: dict) -> None:
         address = (client or {}).get("address")
         if not address:
             continue
-        monitor = next((item for item in monitors if item.get("focused")), None)
+        monitor = next((item for item in monitors if monitor_name and item.get("name") == monitor_name), None)
+        if monitor is None:
+            monitor = next((item for item in monitors if item.get("focused")), None)
         if monitor is None and monitors:
             monitor = monitors[0]
         target = f"address:{address}"
-        hypr_dispatch(f'hl.dsp.window.float({{ window = "{target}", action = "set" }})')
+        is_gamescope = "gamescope" in str((client or {}).get("class") or "").lower()
+        if not is_gamescope:
+            hypr_dispatch(f'hl.dsp.window.float({{ window = "{target}", action = "set" }})')
         if monitor and monitor.get("name"):
             hypr_dispatch(f'hl.dsp.window.move({{ window = "{target}", monitor = "{monitor["name"]}" }})')
         hypr_dispatch(f'hl.dsp.focus({{ window = "{target}" }})')
-        # internal 2 covers the monitor. client 0 leaves the game windowed.
+        client_mode = 2 if is_gamescope else 0
         hypr_dispatch(
             'hl.dsp.window.fullscreen_state({ window = "'
             + target
-            + '", internal = 2, client = 0, action = "set", layout_aware = false })'
+            + f'", internal = 2, client = {client_mode}, action = "set", layout_aware = false }})'
         )
         if not announced:
             name = monitor.get("name") if monitor else "the focused monitor"
@@ -1639,14 +1711,17 @@ def watch_game(game_id: str) -> None:
     notify(f"{game.get('name')} closed", text, urgent=True)
 
 
-def start_cover(game: dict) -> None:
+def start_cover(game: dict, monitor_name: str = "") -> None:
     """Run the scaler in its own process.
 
     A thread inside this command dies as soon as the command returns, which
     is before Proton has opened the game window.
     """
+    args = [sys.executable, str(Path(__file__).resolve()), "--cover", game["id"]]
+    if monitor_name:
+        args.append(monitor_name)
     subprocess.Popen(
-        [sys.executable, str(Path(__file__).resolve()), "--cover", game["id"]],
+        args,
         start_new_session=True,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
@@ -1725,7 +1800,9 @@ def cmd_play(body: dict) -> int:
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     launch_log = LOG_DIR / f"{game['id']}.launch.log"
     handle = launch_log.open("ab", buffering=0)
-    command = launch_command(game, proton, exe)
+    monitor = focused_monitor()
+    monitor_name = str((monitor or {}).get("name") or "")
+    command = launch_command(game, proton, exe, monitor)
     handle.write(f"\n--- launch {time.strftime('%Y-%m-%d %H:%M:%S')} ---\n".encode())
     handle.write((" ".join(command) + "\n").encode())
     try:
@@ -1739,8 +1816,8 @@ def cmd_play(body: dict) -> int:
         )
     except OSError as exc:
         return fail(f"Could not start Proton: {exc}")
-    if game.get("fullscreen") and not shutil.which("gamescope"):
-        start_cover(game)
+    if game.get("fullscreen"):
+        start_cover(game, monitor_name)
     self_command("--watch", game["id"])
     game["lastPlayed"] = time.time()
     game["pausedFor"] = 0
@@ -2145,8 +2222,19 @@ def main(argv: list[str]) -> int:
     if argv and argv[0] == "--sync-store":
         try:
             store.sync_catalog()
+            keys = gemini_keys()
+            if keys and not semantic.index_running():
+                semantic.build_index(keys)
         except Exception as exc:  # noqa: BLE001 - the state file is the only place the UI can see this
             store.write_json(store.SYNC_PATH, {"phase": "error", "error": str(exc)})
+        return 0
+    if argv and argv[0] == "--index-semantic":
+        try:
+            keys = gemini_keys()
+            if keys:
+                semantic.build_index(keys)
+        except Exception as exc:  # noqa: BLE001
+            store.write_json(semantic.SYNC_PATH, {"phase": "error", "error": str(exc)})
         return 0
     if argv and argv[0] == "--install" and len(argv) > 2:
         install_worker(argv[1], argv[2])
@@ -2157,7 +2245,7 @@ def main(argv: list[str]) -> int:
     if argv and argv[0] == "--cover" and len(argv) > 1:
         game = find_game(load_library(), argv[1])
         if game is not None and game.get("fullscreen"):
-            cover_window(game)
+            cover_window(game, argv[2] if len(argv) > 2 else "")
         return 0
     if len(argv) < 2 or argv[0] != "api" or argv[1] not in COMMANDS:
         return fail("Use: game-manager api " + "|".join(COMMANDS))

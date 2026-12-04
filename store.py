@@ -37,13 +37,13 @@ SITE = "https://oldgamesdownload.com"
 # source with full editions would add its own entry here.
 SOURCE = {"id": "classic", "name": "Classic PC", "edition": "compressed", "editionLabel": "Highly compressed"}
 WINDOWS_PLATFORM = 6056
-DETAIL_VERSION = 2
+DETAIL_VERSION = 3
 USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130 Safari/537.36"
 DIRECTX_URL = (
     "https://download.microsoft.com/download/8/4/A/84A35BF1-DAFE-4AE8-82AF-AD2AE20B6B14/"
     "directx_Jun2010_redist.exe"
 )
-ARCHIVE_SUFFIXES = (".zip", ".7z", ".rar", ".iso", ".tar", ".gz", ".xz")
+ARCHIVE_SUFFIXES = (".zip", ".7z", ".rar", ".iso", ".tar", ".gz", ".xz", ".7z.001", ".zip.001")
 REDIST_NAMES = (
     r"d3dx9_\d+",
     r"d3dx10(_\d+)?",
@@ -285,6 +285,35 @@ def installable(detail: dict) -> list[dict]:
     return sorted(files, key=file_rank)
 
 
+def _extract_windows_platform(page: str) -> str:
+    """Extract the Windows download block whether it uses <section> or <details>."""
+    start = re.search(
+        r'<(section|details)\b[^>]*class="[^"]*\bgame-platform\b[^"]*"[^>]*data-platform="windows"[^>]*>',
+        page,
+        re.I,
+    )
+    if not start:
+        start = re.search(
+            r'<(section|details)\b[^>]*data-platform="windows"[^>]*class="[^"]*\bgame-platform\b[^"]*"[^>]*>',
+            page,
+            re.I,
+        )
+    if not start:
+        return ""
+    tag = start.group(1).lower()
+    pos = start.end()
+    depth = 1
+    token_re = re.compile(rf"<(/?){tag}\b[^>]*>", re.I)
+    for token in token_re.finditer(page, pos):
+        if token.group(1):
+            depth -= 1
+            if depth == 0:
+                return page[pos : token.start()]
+        else:
+            depth += 1
+    return page[pos:]
+
+
 def parse_game_page(page: str) -> dict:
     title = ""
     match = re.search(r"<h1[^>]*>(.*?)</h1>", page, re.S)
@@ -314,9 +343,9 @@ def parse_game_page(page: str) -> dict:
         cover = match.group(1)
 
     files = []
-    section = re.search(r'<section class="game-platform" data-platform="windows">(.*?)</section>', page, re.S)
-    if section:
-        for group in re.finditer(r'<div class="game-filegroup game-filegroup-(\w+)">(.*?)</ul></div>', section.group(1), re.S):
+    section_html = _extract_windows_platform(page)
+    if section_html:
+        for group in re.finditer(r'<div class="game-filegroup game-filegroup-(\w+)">(.*?)</ul></div>', section_html, re.S):
             kind = group.group(1)
             heading = re.search(r'<h4 class="game-filegroup-title">([^<]*)</h4>', group.group(2))
             for item in re.finditer(
@@ -460,14 +489,61 @@ def mediafire_direct(url: str) -> str:
     raise InstallError("MediaFire did not give a download link. The file may have been taken down.")
 
 
-def download(resolve, destination: Path, job: Job | None, expected: int = 0) -> None:
+def _mega_parse(url: str) -> tuple[str, str]:
+    if "/folder/" in url or "#F!" in url:
+        raise InstallError("This download is a MEGA folder, which the installer does not handle yet.")
+    match = re.search(r"(?:#!|/file/)([A-Za-z0-9_-]+)[#!]([A-Za-z0-9_-]+)", url)
+    if not match:
+        raise InstallError("Could not read the MEGA link.")
+    return match.group(1), match.group(2)
+
+
+def _mega_key_iv(key_str: str) -> tuple[bytes, bytes]:
+    raw = base64.urlsafe_b64decode(key_str + "=" * (-len(key_str) % 4))
+    if len(raw) >= 32:
+        k = [int.from_bytes(raw[i : i + 4], "big") for i in range(0, 32, 4)]
+        aes_key = b"".join((k[i] ^ k[i + 4]).to_bytes(4, "big") for i in range(4))
+        return aes_key, raw[16:24]
+    if len(raw) >= 16:
+        return raw[:16], b"\x00" * 8
+    raise InstallError("The MEGA decryption key is invalid.")
+
+
+def _mega_info(url: str) -> dict:
+    file_id, key_str = _mega_parse(url)
+    aes_key, iv_prefix = _mega_key_iv(key_str)
+    req = urllib.request.Request(
+        "https://g.api.mega.co.nz/cs",
+        data=json.dumps([{"a": "g", "g": 1, "p": file_id}]).encode(),
+        headers={"Content-Type": "application/json", "User-Agent": USER_AGENT},
+    )
+    with urllib.request.urlopen(req, timeout=20) as response:
+        payload = json.load(response)
+    item = payload[0] if isinstance(payload, list) and payload else payload
+    if isinstance(item, int) or not isinstance(item, dict) or not item.get("g"):
+        code = item if isinstance(item, int) else item.get("e") if isinstance(item, dict) else None
+        if code in (-9, -11, -16):
+            raise InstallError("MEGA reported that this file is unavailable or removed.")
+        raise InstallError(f"MEGA did not provide a download URL (error {code}).")
+    return {"url": str(item["g"]), "size": int(item.get("s") or 0), "key": aes_key, "iv_prefix": iv_prefix}
+
+
+def _stream_download(
+    resolve_info,
+    destination: Path,
+    job: Job | None,
+    expected: int = 0,
+    decrypt_factory=None,
+) -> None:
     destination.parent.mkdir(parents=True, exist_ok=True)
     partial = destination.with_name(destination.name + ".part")
     last_error: Exception | None = None
     for _attempt in range(6):
         have = partial.stat().st_size if partial.exists() else 0
         try:
-            url = resolve()
+            info = resolve_info()
+            url = info["url"]
+            size_hint = info.get("size") or expected
             headers = {"User-Agent": USER_AGENT}
             if have:
                 headers["Range"] = f"bytes={have}-"
@@ -477,10 +553,11 @@ def download(resolve, destination: Path, job: Job | None, expected: int = 0) -> 
                 if have and response.status != 206:
                     have = 0
                 length = int(response.headers.get("Content-Length") or 0)
-                total = have + length if length else expected
+                total = have + length if length else size_hint
                 free = shutil.disk_usage(destination.parent).free
                 if total and free < (total - have) + total * 2:
                     raise InstallError(f"Not enough disk space. The game needs about {human_size(total * 3)} free.")
+                decrypt = decrypt_factory(info, have) if decrypt_factory else None
                 received = have
                 speed = 0.0
                 mark_time, mark_bytes = time.time(), received
@@ -489,6 +566,8 @@ def download(resolve, destination: Path, job: Job | None, expected: int = 0) -> 
                         chunk = response.read(1 << 20)
                         if not chunk:
                             break
+                        if decrypt is not None:
+                            chunk = decrypt(chunk)
                         handle.write(chunk)
                         received += len(chunk)
                         now = time.time()
@@ -511,6 +590,27 @@ def download(resolve, destination: Path, job: Job | None, expected: int = 0) -> 
             last_error = exc
             time.sleep(3)
     raise InstallError(f"Download failed: {last_error}")
+
+
+def download(resolve, destination: Path, job: Job | None, expected: int = 0) -> None:
+    _stream_download(lambda: {"url": resolve(), "size": expected}, destination, job, expected)
+
+
+def mega_download(url: str, destination: Path, job: Job | None, expected: int = 0) -> None:
+    try:
+        from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+    except ImportError as exc:
+        raise InstallError(f"MEGA decryption requires python-cryptography: {exc}")
+
+    def make_decrypt(info: dict, offset: int):
+        counter_iv = info["iv_prefix"] + (offset // 16).to_bytes(8, "big")
+        decryptor = Cipher(algorithms.AES(info["key"]), modes.CTR(counter_iv)).decryptor()
+        skip = offset % 16
+        if skip:
+            decryptor.update(b"\x00" * skip)
+        return decryptor.update
+
+    _stream_download(lambda: _mega_info(url), destination, job, expected, decrypt_factory=make_decrypt)
 
 
 def extract(archive: Path, target: Path, job: Job | None) -> Path:

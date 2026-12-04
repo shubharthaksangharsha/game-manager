@@ -545,10 +545,15 @@ Item {
   component Field: Rectangle {
     id: field
     property alias text: fieldInput.text
+    property alias input: fieldInput
     property string placeholder: ""
     property string glyph: ""
     signal accepted()
     signal edited()
+    signal escaped()
+    signal downPressed()
+    signal upPressed()
+    signal tabPressed(bool backwards)
     implicitHeight: Style.space(36)
     radius: height / 2
     color: root.steamCard
@@ -578,6 +583,21 @@ Item {
       verticalAlignment: TextInput.AlignVCenter
       onAccepted: field.accepted()
       onTextEdited: field.edited()
+      Keys.onPressed: function(event) {
+        if (event.key === Qt.Key_Escape) {
+          field.escaped()
+          event.accepted = true
+        } else if (event.key === Qt.Key_Down) {
+          field.downPressed()
+          event.accepted = true
+        } else if (event.key === Qt.Key_Up) {
+          field.upPressed()
+          event.accepted = true
+        } else if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) {
+          field.tabPressed((event.key === Qt.Key_Backtab) || !!(event.modifiers & Qt.ShiftModifier))
+          event.accepted = true
+        }
+      }
     }
     Text {
       anchors.left: fieldInput.left
@@ -635,6 +655,8 @@ Item {
   property string storeQuery: ""
   property string storeGenre: ""
   property int storeLimit: 120
+  property int storeOffset: 0
+  property bool storeAppend: false
   property int storeTotal: 0
   property int storeCatalogSize: 0
   property var storeGenres: []
@@ -645,6 +667,13 @@ Item {
   property bool storeLoading: false
   property string storePick: ""
   property bool featuredLoaded: false
+  property bool storeSemantic: true
+  property var storeSemanticInfo: ({})
+  property int storeIndex: 0
+  property int homeRow: 0
+  property int homeCol: 0
+  property int downloadIndex: 0
+  property string focusZone: "content"
 
   property var settings: ({ pauseOnOpen: true })
   property var protonVersions: []
@@ -887,12 +916,28 @@ Item {
     loadProc.running = true
   }
 
-  function refreshStore() {
+  function refreshStore(append, preserveCount) {
     if (storeProc.running) {
       root.storeAgain = true
       return
     }
-    storeProc.command = ["python3", root.py, "api", "store", JSON.stringify({ query: root.storeQuery, genre: root.storeGenre, limit: root.storeLimit })]
+    root.storeAppend = !!append
+    var offset = append ? storeItems.count : 0
+    var reqLimit = (!append && preserveCount) ? Math.max(120, storeItems.count) : 120
+    if (!append) root.storeOffset = 0
+    storeProc.command = [
+      "python3",
+      root.py,
+      "api",
+      "store",
+      JSON.stringify({
+        query: root.storeQuery,
+        genre: root.storeGenre,
+        offset: offset,
+        limit: reqLimit,
+        semantic: root.storeSemantic
+      })
+    ]
     storeProc.running = true
   }
 
@@ -997,7 +1042,30 @@ Item {
     root.fillDetails(false)
   }
 
-  function fillItems(model, items) {
+  function fillItems(model, items, append) {
+    if (append) {
+      var seen = {}
+      for (var k = 0; k < model.count; k++) seen[model.get(k).slug] = true
+      for (var a = 0; a < items.length; a++) {
+        var extra = items[a]
+        if (seen[extra.slug]) continue
+        model.append({
+          slug: extra.slug,
+          title: extra.title,
+          cover: extra.cover || "",
+          year: extra.year || "",
+          genres: extra.genres || "",
+          size: extra.size || "",
+          installed: extra.installed || "",
+          job: extra.job || "",
+          progress: extra.progress || 0,
+          purchase: !!extra.purchase,
+          semanticScore: extra.semanticScore || 0,
+          edition: extra.edition === "compressed" ? "COMPRESSED" : (extra.edition === "full" ? "FULL" : "")
+        })
+      }
+      return
+    }
     var same = model.count === items.length
     if (same) {
       for (var n = 0; n < items.length; n++) {
@@ -1018,6 +1086,7 @@ Item {
         job: item.job || "",
         progress: item.progress || 0,
         purchase: !!item.purchase,
+        semanticScore: item.semanticScore || 0,
         edition: item.edition === "compressed" ? "COMPRESSED" : (item.edition === "full" ? "FULL" : "")
       }
       if (same) model.set(i, row)
@@ -1033,8 +1102,12 @@ Item {
     root.storeCatalogSize = data.catalogSize || 0
     root.storeGenres = data.genres || []
     root.storeSync = data.sync || {}
+    root.storeSemanticInfo = data.semantic || {}
     root.storeJobs = data.jobs || []
-    root.fillItems(storeItems, data.items || [])
+    root.fillItems(storeItems, data.items || [], root.storeAppend)
+    root.storeAppend = false
+    if (storeItems.count > 0 && (root.storeIndex < 0 || root.storeIndex >= storeItems.count))
+      root.storeIndex = 0
     jobsModel.clear()
     var jobs = (data.jobs || []).slice().sort(function(a, b) { return (b.updated || 0) - (a.updated || 0) })
     for (var i = 0; i < jobs.length; i++) {
@@ -1121,7 +1194,160 @@ Item {
   function matches(name) {
     var query = root.filterText.toLowerCase().trim()
     if (!query) return true
-    return name.toLowerCase().indexOf(query) !== -1
+    var lowered = name.toLowerCase()
+    if (lowered.indexOf(query) !== -1) return true
+    var qNorm = query.replace(/[^a-z0-9]+/g, "")
+    var nNorm = lowered.replace(/[^a-z0-9]+/g, "")
+    return qNorm !== "" && nNorm.indexOf(qNorm) !== -1
+  }
+
+  function stepView(delta) {
+    var order = ["home", "library", "store", "downloads", "settings"]
+    var idx = order.indexOf(root.view)
+    if (idx < 0) idx = 0
+    root.view = order[(idx + delta + order.length) % order.length]
+    if (root.view === "downloads") root.refreshStore(false)
+    keyCatcher.forceActiveFocus()
+  }
+
+  function stepLibrary(delta) {
+    var visibleIds = []
+    for (var i = 0; i < games.count; i++) {
+      var g = games.get(i)
+      if (root.matches(g.gameName)) visibleIds.push(g.gameId)
+    }
+    if (!visibleIds.length) return
+    var idx = visibleIds.indexOf(root.selectedId)
+    var next = idx < 0 ? 0 : Math.max(0, Math.min(visibleIds.length - 1, idx + delta))
+    root.selectedId = visibleIds[next]
+    root.fillDetails(true)
+  }
+
+  function stepLibraryTab(delta) {
+    var tabs = ["overview", "settings", "files", "log"]
+    var idx = tabs.indexOf(root.page)
+    if (idx < 0) idx = 0
+    root.page = tabs[(idx + delta + tabs.length) % tabs.length]
+    if (root.page === "log") root.fetchLogs()
+  }
+
+  function cycleFocus(backwards) {
+    if (root.view === "store") {
+      if (storeSearch.input.activeFocus) {
+        keyCatcher.forceActiveFocus()
+        root.focusZone = "content"
+        return
+      }
+      if (root.focusZone === "content" && root.storeSelected !== "") {
+        root.focusZone = "detail"
+        return
+      }
+      if (root.focusZone === "detail" || (root.focusZone === "content" && root.storeSelected === "")) {
+        root.focusZone = backwards ? "content" : "nav"
+        if (backwards && !root.storeSelected) storeSearch.input.forceActiveFocus()
+        return
+      }
+      root.focusZone = "content"
+      storeSearch.input.forceActiveFocus()
+      return
+    }
+    if (root.view === "library") {
+      if (searchField.input.activeFocus) {
+        keyCatcher.forceActiveFocus()
+        root.focusZone = "content"
+        return
+      }
+      if (root.focusZone === "content") {
+        root.focusZone = "nav"
+        return
+      }
+      root.focusZone = "content"
+      searchField.input.forceActiveFocus()
+      return
+    }
+    if (root.view === "home") {
+      if (root.focusZone === "nav") {
+        root.focusZone = "content"
+        root.homeRow = 0
+        return
+      }
+      var maxRow = featuredItems.count > 0 ? 2 : (games.count > 0 ? 1 : 0)
+      if (!backwards) {
+        if (root.homeRow < maxRow) {
+          root.homeRow++
+          if (root.homeRow === 1 && games.count === 0) root.homeRow = maxRow
+          root.homeCol = 0
+        } else {
+          root.focusZone = "nav"
+        }
+      } else {
+        if (root.homeRow > 0) {
+          root.homeRow--
+          if (root.homeRow === 1 && games.count === 0) root.homeRow = 0
+          root.homeCol = 0
+        } else {
+          root.focusZone = "nav"
+        }
+      }
+      return
+    }
+    root.focusZone = root.focusZone === "nav" ? "content" : "nav"
+  }
+
+  function activateFocused() {
+    if (root.focusZone === "nav") {
+      root.focusZone = "content"
+      return
+    }
+    if (root.view === "home") {
+      if (root.homeRow === 0) {
+        var hero = root.heroGame()
+        if (hero) hero.running ? root.dismiss() : root.play(hero.id)
+        else root.view = "store"
+      } else if (root.homeRow === 1 && games.count > 0) {
+        var gIdx = Math.max(0, Math.min(games.count - 1, root.homeCol))
+        root.selectGame(games.get(gIdx).gameId)
+      } else if (root.homeRow === 2 && featuredItems.count > 0) {
+        var fIdx = Math.max(0, Math.min(featuredItems.count - 1, root.homeCol))
+        root.view = "store"
+        root.openStoreGame(featuredItems.get(fIdx).slug)
+        root.focusZone = "detail"
+      }
+      return
+    }
+    if (root.view === "library") {
+      var cur = root.current()
+      if (cur) cur.running ? root.dismiss() : root.play(cur.id)
+      return
+    }
+    if (root.view === "store") {
+      if (root.focusZone === "detail" && root.storeDetail) {
+        var owned = root.installedId(root.storeSelected)
+        if (owned !== "") {
+          root.play(owned)
+          return
+        }
+        var job = root.jobFor(root.storeSelected)
+        var working = !!job && job.state !== "done" && job.state !== "error" && job.state !== "cancelled"
+        if (!working && root.storeDetail.files && root.storeDetail.files.length > 0) {
+          root.run("install", { slug: root.storeSelected, file: root.storePick })
+        }
+        return
+      }
+      if (storeItems.count > 0) {
+        var sIdx = Math.max(0, Math.min(storeItems.count - 1, root.storeIndex))
+        root.openStoreGame(storeItems.get(sIdx).slug)
+        root.focusZone = "detail"
+      }
+      return
+    }
+    if (root.view === "downloads" && jobsModel.count > 0) {
+      var dIdx = Math.max(0, Math.min(jobsModel.count - 1, root.downloadIndex))
+      var dJob = jobsModel.get(dIdx)
+      if (dJob.phase === "done" && dJob.gameId !== "") root.play(dJob.gameId)
+      else if (dJob.phase === "error" || dJob.phase === "cancelled") root.run("install", { slug: dJob.slug })
+      else if (dJob.phase === "downloading" || dJob.phase === "queued" || dJob.phase === "resolving") root.run("cancel", { slug: dJob.slug })
+    }
   }
 
   function filePayload(extraName) {
@@ -1338,7 +1564,7 @@ Item {
       root.notice = message
       root.noticeError = failed
       if (root.pending !== "scan") root.refresh()
-      if (root.pending === "install" || root.pending === "cancel" || root.pending === "remove") root.refreshStore()
+      if (root.pending === "install" || root.pending === "cancel" || root.pending === "remove") root.refreshStore(false, true)
     }
   }
 
@@ -1350,7 +1576,7 @@ Item {
       if (!root.busy) root.refresh()
       if (root.view === "library" && root.page === "log") root.fetchLogs()
       var syncing = root.storeSync.phase === "list" || root.storeSync.phase === "details"
-      if (root.activeJobs() > 0 || syncing || root.view === "downloads") root.refreshStore()
+      if (root.activeJobs() > 0 || syncing || root.view === "downloads") root.refreshStore(false, true)
     }
   }
 
@@ -1358,8 +1584,8 @@ Item {
     id: searchDelay
     interval: 280
     onTriggered: {
-      root.storeLimit = 120
-      root.refreshStore()
+      root.storeIndex = 0
+      root.refreshStore(false)
     }
   }
 
@@ -1399,30 +1625,187 @@ Item {
         Keys.onEscapePressed: function(event) {
           if (root.lightbox !== "") root.lightbox = ""
           else if (root.resMenuOpen) root.resMenuOpen = false
-          else if (root.view === "store" && root.storeSelected !== "") root.storeSelected = ""
-          else root.dismiss()
+          else if (root.view === "store" && root.storeSelected !== "") {
+            root.storeSelected = ""
+            root.focusZone = "content"
+          } else if (root.view === "store" && root.storeQuery !== "") {
+            storeSearch.text = ""
+            root.storeQuery = ""
+            root.refreshStore(false)
+          } else if (root.view === "library" && root.filterText !== "") {
+            searchField.text = ""
+            root.filterText = ""
+          } else root.dismiss()
           event.accepted = true
         }
         Keys.onPressed: function(event) {
-          var flick = root.view === "home" ? homeView : (root.view === "settings" ? prefsView : null)
-          var step = 0
-          if (event.key === Qt.Key_PageDown) step = 0.85
-          else if (event.key === Qt.Key_PageUp) step = -0.85
-          else if (event.key === Qt.Key_Down) step = 0.15
-          else if (event.key === Qt.Key_Up) step = -0.15
-          if (flick && step !== 0 && !(event.modifiers & Qt.AltModifier)) {
-            var limit = Math.max(0, flick.contentHeight - flick.height)
-            flick.contentY = Math.max(0, Math.min(limit, flick.contentY + step * flick.height))
-            event.accepted = true
-            return
-          }
-          if (event.modifiers & Qt.AltModifier) {
+          var inputFocused = searchField.input.activeFocus || storeSearch.input.activeFocus || pathField.input.activeFocus || dllField.activeFocus || fileField.input.activeFocus
+          if ((event.modifiers & Qt.AltModifier)) {
             if (event.key === Qt.Key_1) root.view = "home"
             else if (event.key === Qt.Key_2) root.view = "library"
             else if (event.key === Qt.Key_3) root.view = "store"
             else if (event.key === Qt.Key_4) root.view = "downloads"
             else if (event.key === Qt.Key_5) root.view = "settings"
             else return
+            root.focusZone = "content"
+            keyCatcher.forceActiveFocus()
+            event.accepted = true
+            return
+          }
+          if ((event.modifiers & Qt.ControlModifier) && (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab)) {
+            root.stepView((event.key === Qt.Key_Backtab || (event.modifiers & Qt.ShiftModifier)) ? -1 : 1)
+            event.accepted = true
+            return
+          }
+          if ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_F) {
+            if (root.view === "library") searchField.input.forceActiveFocus()
+            else {
+              root.view = "store"
+              storeSearch.input.forceActiveFocus()
+            }
+            event.accepted = true
+            return
+          }
+          if (inputFocused) return
+
+          if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) {
+            root.cycleFocus((event.key === Qt.Key_Backtab) || !!(event.modifiers & Qt.ShiftModifier))
+            event.accepted = true
+            return
+          }
+          if (root.focusZone === "nav") {
+            if (event.key === Qt.Key_Left) { root.stepView(-1); root.focusZone = "nav"; event.accepted = true; return }
+            if (event.key === Qt.Key_Right) { root.stepView(1); root.focusZone = "nav"; event.accepted = true; return }
+            if (event.key === Qt.Key_Down || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+              root.focusZone = "content"
+              event.accepted = true
+              return
+            }
+          }
+          if (event.key === Qt.Key_Slash) {
+            if (root.view === "library") searchField.input.forceActiveFocus()
+            else {
+              root.view = "store"
+              storeSearch.input.forceActiveFocus()
+            }
+            event.accepted = true
+            return
+          }
+          if (event.key === Qt.Key_Backspace) {
+            if (root.view === "library" && searchField.text.length > 0) {
+              searchField.text = searchField.text.slice(0, -1)
+              root.filterText = searchField.text
+              event.accepted = true
+              return
+            }
+            if (root.view === "store" && storeSearch.text.length > 0) {
+              storeSearch.text = storeSearch.text.slice(0, -1)
+              root.storeQuery = storeSearch.text
+              searchDelay.restart()
+              event.accepted = true
+              return
+            }
+          }
+          if (event.text && event.text.length > 0 && !(event.modifiers & (Qt.ControlModifier | Qt.MetaModifier)) && event.text.charCodeAt(0) >= 32) {
+            if (root.view === "library") {
+              searchField.input.forceActiveFocus()
+              searchField.text += event.text
+              root.filterText = searchField.text
+            } else {
+              root.view = "store"
+              root.focusZone = "content"
+              storeSearch.input.forceActiveFocus()
+              storeSearch.text += event.text
+              root.storeQuery = storeSearch.text
+              searchDelay.restart()
+            }
+            event.accepted = true
+            return
+          }
+          if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+            root.activateFocused()
+            event.accepted = true
+            return
+          }
+          if (root.view === "library") {
+            if (event.key === Qt.Key_Up) { root.stepLibrary(-1); event.accepted = true; return }
+            if (event.key === Qt.Key_Down) { root.stepLibrary(1); event.accepted = true; return }
+            if (event.key === Qt.Key_Left) { root.stepLibraryTab(-1); event.accepted = true; return }
+            if (event.key === Qt.Key_Right) { root.stepLibraryTab(1); event.accepted = true; return }
+          }
+          if (root.view === "store") {
+            if (root.focusZone === "detail") {
+              var dStep = event.key === Qt.Key_Down ? 0.25 : (event.key === Qt.Key_Up ? -0.25 : 0)
+              if (dStep !== 0) {
+                var dLimit = Math.max(0, storeDetailFlick.contentHeight - storeDetailFlick.height)
+                storeDetailFlick.contentY = Math.max(0, Math.min(dLimit, storeDetailFlick.contentY + dStep * storeDetailFlick.height))
+                event.accepted = true
+                return
+              }
+            }
+            if (storeItems.count > 0) {
+              var cols = Math.max(1, storeGrid.columns)
+              var next = root.storeIndex
+              if (event.key === Qt.Key_Right) next = Math.min(storeItems.count - 1, root.storeIndex + 1)
+              else if (event.key === Qt.Key_Left) next = Math.max(0, root.storeIndex - 1)
+              else if (event.key === Qt.Key_Down) next = Math.min(storeItems.count - 1, root.storeIndex + cols)
+              else if (event.key === Qt.Key_Up) next = Math.max(0, root.storeIndex - cols)
+              else next = -1
+              if (next >= 0) {
+                root.storeIndex = next
+                storeGrid.positionViewAtIndex(next, GridView.Contain)
+                if (next >= storeItems.count - cols * 2 && storeItems.count < root.storeTotal && !storeProc.running) {
+                  root.refreshStore(true)
+                }
+                event.accepted = true
+                return
+              }
+            }
+          }
+          if (root.view === "home") {
+            var maxRow = featuredItems.count > 0 ? 2 : (games.count > 0 ? 1 : 0)
+            if (event.key === Qt.Key_Down && root.homeRow < maxRow) {
+              root.homeRow++
+              if (root.homeRow === 1 && games.count === 0) root.homeRow = maxRow
+              root.homeCol = 0
+              homeView.contentY = root.homeRow === 1 ? Math.min(Math.max(0, homeView.contentHeight - homeView.height), Style.space(340)) : Math.max(0, homeView.contentHeight - homeView.height)
+              event.accepted = true
+              return
+            }
+            if (event.key === Qt.Key_Up && root.homeRow > 0) {
+              root.homeRow--
+              if (root.homeRow === 1 && games.count === 0) root.homeRow = 0
+              root.homeCol = 0
+              homeView.contentY = root.homeRow === 0 ? 0 : Math.min(Math.max(0, homeView.contentHeight - homeView.height), Style.space(340))
+              event.accepted = true
+              return
+            }
+            if (root.homeRow === 1 && games.count > 0 && (event.key === Qt.Key_Left || event.key === Qt.Key_Right)) {
+              root.homeCol = Math.max(0, Math.min(games.count - 1, root.homeCol + (event.key === Qt.Key_Right ? 1 : -1)))
+              yourGamesList.positionViewAtIndex(root.homeCol, ListView.Contain)
+              event.accepted = true
+              return
+            }
+            if (root.homeRow === 2 && featuredItems.count > 0 && (event.key === Qt.Key_Left || event.key === Qt.Key_Right)) {
+              root.homeCol = Math.max(0, Math.min(featuredItems.count - 1, root.homeCol + (event.key === Qt.Key_Right ? 1 : -1)))
+              featuredList.positionViewAtIndex(root.homeCol, ListView.Contain)
+              event.accepted = true
+              return
+            }
+          }
+          if (root.view === "downloads" && jobsModel.count > 0) {
+            if (event.key === Qt.Key_Down) { root.downloadIndex = Math.min(jobsModel.count - 1, root.downloadIndex + 1); event.accepted = true; return }
+            if (event.key === Qt.Key_Up) { root.downloadIndex = Math.max(0, root.downloadIndex - 1); event.accepted = true; return }
+          }
+          var flick = root.view === "home" ? homeView : (root.view === "settings" ? prefsView : null)
+          var step = 0
+          if (event.key === Qt.Key_PageDown) step = 0.85
+          else if (event.key === Qt.Key_PageUp) step = -0.85
+          else if (event.key === Qt.Key_Down) step = 0.15
+          else if (event.key === Qt.Key_Up) step = -0.15
+          if (flick && step !== 0) {
+            var limit = Math.max(0, flick.contentHeight - flick.height)
+            flick.contentY = Math.max(0, Math.min(limit, flick.contentY + step * flick.height))
             event.accepted = true
           }
         }
@@ -1460,28 +1843,38 @@ Item {
               caption: "Home"
               glyph: "\uf015"
               active: root.view === "home"
-              onClicked: root.view = "home"
+              border.width: root.focusZone === "nav" && root.view === "home" ? 2 : 0
+              border.color: root.steamText
+              onClicked: { root.view = "home"; root.focusZone = "content"; keyCatcher.forceActiveFocus() }
             }
             NavPill {
               caption: "Library"
               glyph: "\uf009"
               active: root.view === "library"
               badge: root.gamesRaw.length > 0 ? String(root.gamesRaw.length) : ""
-              onClicked: root.view = "library"
+              border.width: root.focusZone === "nav" && root.view === "library" ? 2 : 0
+              border.color: root.steamText
+              onClicked: { root.view = "library"; root.focusZone = "content"; keyCatcher.forceActiveFocus() }
             }
             NavPill {
               caption: "Store"
               glyph: "\uf07a"
               active: root.view === "store"
-              onClicked: root.view = "store"
+              border.width: root.focusZone === "nav" && root.view === "store" ? 2 : 0
+              border.color: root.steamText
+              onClicked: { root.view = "store"; root.focusZone = "content"; keyCatcher.forceActiveFocus() }
             }
             NavPill {
               caption: "Downloads"
               glyph: "\uf019"
               active: root.view === "downloads"
               badge: root.activeJobs() > 0 ? String(root.activeJobs()) : ""
+              border.width: root.focusZone === "nav" && root.view === "downloads" ? 2 : 0
+              border.color: root.steamText
               onClicked: {
                 root.view = "downloads"
+                root.focusZone = "content"
+                keyCatcher.forceActiveFocus()
                 root.refreshStore()
               }
             }
@@ -1870,6 +2263,7 @@ Item {
                   }
                 }
                 ListView {
+                  id: yourGamesList
                   width: parent.width
                   height: Style.space(176) * 1.5 + Style.space(56)
                   orientation: ListView.Horizontal
@@ -1877,6 +2271,7 @@ Item {
                   clip: false
                   model: games
                   delegate: CoverTile {
+                    required property int index
                     required property string gameId
                     required property string gameName
                     required property string cover
@@ -1886,6 +2281,7 @@ Item {
                     label: gameName
                     subtitle: running ? "Playing now" : genres
                     art: cover
+                    selected: root.view === "home" && root.homeRow === 1 && root.homeCol === index
                     badge: running ? "PLAYING" : ""
                     onClicked: root.selectGame(gameId)
                   }
@@ -1956,12 +2352,14 @@ Item {
                   }
                 }
                 ListView {
+                  id: featuredList
                   width: parent.width
                   height: Style.space(150) * 1.5 + Style.space(56)
                   orientation: ListView.Horizontal
                   spacing: Style.space(16)
                   model: featuredItems
                   delegate: CoverTile {
+                    required property int index
                     required property string slug
                     required property string title
                     required property string cover
@@ -1973,6 +2371,7 @@ Item {
                     label: title
                     tag: edition
                     art: cover
+                    selected: root.view === "home" && root.homeRow === 2 && root.homeCol === index
                     subtitle: [year, size].filter(function(part) { return part !== "" }).join("  ·  ")
                     badge: root.installedId(slug) !== "" ? "OWNED" : ""
                     onClicked: {
@@ -2008,6 +2407,14 @@ Item {
                   glyph: "\uf002"
                   placeholder: "Search your library"
                   onEdited: root.filterText = text
+                  onEscaped: {
+                    if (text !== "") { text = ""; root.filterText = "" }
+                    else keyCatcher.forceActiveFocus()
+                  }
+                  onDownPressed: { keyCatcher.forceActiveFocus(); root.stepLibrary(1) }
+                  onUpPressed: { keyCatcher.forceActiveFocus(); root.stepLibrary(-1) }
+                  onAccepted: { keyCatcher.forceActiveFocus(); root.activateFocused() }
+                  onTabPressed: function(backwards) { keyCatcher.forceActiveFocus(); root.cycleFocus(backwards) }
                 }
 
                 Flickable {
@@ -3225,7 +3632,7 @@ Item {
                 }
                 SettingRow {
                   title: "Keyboard"
-                  description: "Super + Ctrl + G open or close   ·   Alt + 1 to 5 switch pages   ·   Esc go back"
+                  description: "Super + Ctrl + G open or close   ·   Type anywhere to search   ·   Tab / Shift+Tab switch focus   ·   Ctrl+Tab / Alt+1..5 switch pages   ·   Arrows navigate, Enter plays/opens   ·   Esc back"
                 }
               }
             }
@@ -3287,8 +3694,8 @@ Item {
                           cursorShape: Qt.PointingHandCursor
                           onClicked: {
                             root.storeGenre = modelData
-                            root.storeLimit = 120
-                            root.refreshStore()
+                            root.storeIndex = 0
+                            root.refreshStore(false)
                             storeGrid.positionViewAtBeginning()
                           }
                         }
@@ -3314,9 +3721,12 @@ Item {
                     wrapMode: Text.WordWrap
                     text: {
                       var sync = root.storeSync || {}
+                      var sem = root.storeSemanticInfo || {}
                       if (sync.phase === "list") return "Reading the catalog " + (sync.done || 0) + "/" + (sync.total || "?")
                       if (sync.phase === "details") return "Reading sizes " + (sync.done || 0) + "/" + (sync.total || "?")
                       if (sync.phase === "error") return "The last refresh failed"
+                      if (sem.phase === "indexing") return "Indexing AI search " + (sem.done || 0) + "/" + (sem.total || "?")
+                      if (sem.indexed > 0) return "AI semantic search ready (" + sem.indexed + ")"
                       return "Highly compressed editions"
                     }
                     color: root.steamMuted
@@ -3376,16 +3786,40 @@ Item {
                   }
                 }
                 Item { Layout.fillWidth: true }
+                SelectPill {
+                  caption: "\uf0eb  AI Search"
+                  active: root.storeSemantic
+                  visible: root.storeSemanticInfo.available !== false
+                  onClicked: {
+                    root.storeSemantic = !root.storeSemantic
+                    root.storeIndex = 0
+                    root.refreshStore(false)
+                  }
+                }
                 Field {
                   id: storeSearch
                   Layout.fillWidth: true
                   Layout.maximumWidth: Style.space(380)
                   glyph: "\uf002"
-                  placeholder: "Search " + (root.storeCatalogSize > 0 ? root.storeCatalogSize.toLocaleString(Qt.locale(), "f", 0) + " games" : "the store")
+                  placeholder: "Search " + (root.storeCatalogSize > 0 ? root.storeCatalogSize.toLocaleString(Qt.locale(), "f", 0) + " games (or describe)" : "the store")
                   onEdited: {
                     root.storeQuery = text
                     searchDelay.restart()
                   }
+                  onEscaped: {
+                    if (text !== "") { text = ""; root.storeQuery = ""; root.refreshStore(false) }
+                    else keyCatcher.forceActiveFocus()
+                  }
+                  onDownPressed: {
+                    keyCatcher.forceActiveFocus()
+                    if (storeItems.count > 0 && root.storeIndex < 0) root.storeIndex = 0
+                  }
+                  onAccepted: {
+                    keyCatcher.forceActiveFocus()
+                    if (storeItems.count > 0 && root.storeIndex < 0) root.storeIndex = 0
+                    root.refreshStore(false)
+                  }
+                  onTabPressed: function(backwards) { keyCatcher.forceActiveFocus(); root.cycleFocus(backwards) }
                 }
               }
               GridView {
@@ -3400,12 +3834,12 @@ Item {
                 cellHeight: Math.round((cellWidth - Style.space(18)) * 1.5) + Style.space(62)
                 model: storeItems
                 onAtYEndChanged: {
-                  if (atYEnd && storeItems.count < root.storeTotal && storeItems.count >= root.storeLimit) {
-                    root.storeLimit += 120
-                    root.refreshStore()
+                  if (atYEnd && storeItems.count < root.storeTotal && !storeProc.running) {
+                    root.refreshStore(true)
                   }
                 }
                 delegate: Item {
+                  required property int index
                   required property string slug
                   required property string title
                   required property string cover
@@ -3415,6 +3849,7 @@ Item {
                   required property string job
                   required property real progress
                   required property bool purchase
+                  required property real semanticScore
                   required property string edition
                   width: storeGrid.cellWidth
                   height: storeGrid.cellHeight
@@ -3424,11 +3859,14 @@ Item {
                     label: parent.title
                     tag: parent.edition
                     art: parent.cover
-                    selected: root.storeSelected === parent.slug
+                    selected: root.storeSelected === parent.slug || (root.view === "store" && root.focusZone === "content" && root.storeIndex === parent.index)
                     subtitle: [parent.year, parent.purchase ? "Still sold" : parent.size].filter(function(part) { return part !== "" }).join("  ·  ")
-                    badge: parent.installed !== "" ? "INSTALLED" : (parent.job === "downloading" || parent.job === "installing" ? Math.round(parent.progress * 100) + "%" : "")
+                    badge: parent.installed !== "" ? "INSTALLED" : ((parent.job === "downloading" || parent.job === "installing") ? Math.round(parent.progress * 100) + "%" : (parent.semanticScore > 0 ? "AI MATCH" : ""))
                     progress: parent.job === "downloading" || parent.job === "installing" ? parent.progress : -1
-                    onClicked: root.openStoreGame(parent.slug)
+                    onClicked: {
+                      root.storeIndex = parent.index
+                      root.openStoreGame(parent.slug)
+                    }
                   }
                 }
                 Text {
