@@ -30,6 +30,7 @@ CONFIG_DIR = Path.home() / ".config" / "game-manager"
 LIBRARY_PATH = CONFIG_DIR / "library.json"
 LOG_DIR = CONFIG_DIR / "logs"
 ACTIVITY_PATH = CONFIG_DIR / "activity.log"
+MONITOR_STATE_PATH = CONFIG_DIR / "monitor_state.json"
 DEFAULT_SETTINGS = {
     "pauseOnOpen": True,
     "autoFix": True,
@@ -56,10 +57,12 @@ RESOLUTIONS = [
     "640x480",
     "800x600",
     "1024x768",
+    "1280x720",
     "1280x768",
     "1280x1024",
     "1600x1200",
     "1680x1050",
+    "1920x1080",
     "1920x1200",
     "1920x1440",
 ]
@@ -722,13 +725,59 @@ def apply_matrix_settings(game: dict) -> str | None:
     return None
 
 
+def ini_resolution(game: dict) -> str | None:
+    """Read resolution from known per-game ini files next to the executable."""
+    exe = Path(game.get("exe") or "")
+    folder = exe.parent
+    if not folder.is_dir():
+        return None
+    freedom_ini = folder / "Freedom.ini"
+    if freedom_ini.is_file():
+        match = re.search(r"^Resolution\s+(\d+x\d+)\b", freedom_ini.read_text(errors="replace"), re.M)
+        if match:
+            return match.group(1)
+    dwarves_ini = folder / "Dwarves.ini"
+    if dwarves_ini.is_file():
+        text = dwarves_ini.read_text(errors="replace")
+        dx = re.search(r"^ScreenDX\s*=\s*(\d+)", text, re.M)
+        dy = re.search(r"^ScreenDY\s*=\s*(\d+)", text, re.M)
+        if dx and dy:
+            return f"{dx.group(1)}x{dy.group(1)}"
+    return None
+
+
+def apply_ini_resolution(game: dict) -> None:
+    """Write an explicitly chosen resolution back to Freedom.ini / Dwarves.ini when present."""
+    resolution = str(game.get("resolution") or "")
+    match = re.fullmatch(r"(\d+)x(\d+)", resolution)
+    exe = Path(game.get("exe") or "")
+    if not match or not exe.parent.is_dir():
+        return
+    freedom_ini = exe.parent / "Freedom.ini"
+    if freedom_ini.is_file():
+        text = freedom_ini.read_text(errors="replace")
+        updated, count = re.subn(r"^(Resolution\s+)\d+x\d+\b", rf"\g<1>{resolution}", text, count=1, flags=re.M)
+        if count and updated != text:
+            freedom_ini.write_text(updated)
+    dwarves_ini = exe.parent / "Dwarves.ini"
+    if dwarves_ini.is_file():
+        text = dwarves_ini.read_text(errors="replace")
+        updated, count_x = re.subn(r"^(ScreenDX\s*=\s*)\d+", rf"\g<1>{match.group(1)}", text, count=1, flags=re.M)
+        updated, count_y = re.subn(r"^(ScreenDY\s*=\s*)\d+", rf"\g<1>{match.group(2)}", updated, count=1, flags=re.M)
+        if (count_x or count_y) and updated != text:
+            dwarves_ini.write_text(updated)
+
+
 def sync_game_from_disk(game: dict) -> None:
     config = game.get("config") or {}
-    if config.get("type") != "matrix-ini":
+    if config.get("type") == "matrix-ini":
+        _full, resolution = read_matrix_settings(Path(config.get("path") or ""))
+        if resolution:
+            game["resolution"] = resolution
         return
-    _full, resolution = read_matrix_settings(Path(config.get("path") or ""))
-    if resolution:
-        game["resolution"] = resolution
+    detected = ini_resolution(game)
+    if detected:
+        game["resolution"] = detected
 
 
 def interesting_lines(path: Path, limit: int = 40) -> list[str]:
@@ -857,6 +906,8 @@ def fail(message: str) -> int:
 
 def cmd_get() -> int:
     library = load_library()
+    if MONITOR_STATE_PATH.is_file() and not any(is_running(item) and item.get("fullscreen") for item in library["games"]):
+        restore_fullscreen_monitors(force=True)
     proton = proton_path()
     games = [public_game(game) for game in library["games"]]
     save_library(library)
@@ -1011,6 +1062,7 @@ def cmd_update(body: dict) -> int:
         if resolution not in RESOLUTIONS:
             return fail(f"{resolution} is not one of the listed modes")
         game["resolution"] = resolution
+        apply_ini_resolution(game)
     if "gpu" in body:
         gpu = str(body["gpu"])
         choices = {item["id"] for item in available_gpus()}
@@ -1579,20 +1631,141 @@ def game_size(game: dict) -> tuple[int, int]:
     return int(match.group(1)), int(match.group(2))
 
 
-def focused_monitor() -> dict | None:
+def hypr_monitors() -> list[dict]:
     try:
-        monitors = json.loads(subprocess.check_output(["hyprctl", "monitors", "-j"], text=True, timeout=3))
+        return json.loads(subprocess.check_output(["hyprctl", "monitors", "-j"], text=True, timeout=3))
     except (OSError, subprocess.CalledProcessError, json.JSONDecodeError):
-        return None
+        return []
+
+
+def focused_monitor() -> dict | None:
+    monitors = hypr_monitors()
     for monitor in monitors:
         if monitor.get("focused"):
             return monitor
     return monitors[0] if monitors else None
 
 
+def load_monitor_state() -> dict:
+    if not MONITOR_STATE_PATH.is_file():
+        return {}
+    try:
+        data = json.loads(MONITOR_STATE_PATH.read_text())
+        return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def save_monitor_state(state: dict) -> None:
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    if not state:
+        MONITOR_STATE_PATH.unlink(missing_ok=True)
+        return
+    temporary = MONITOR_STATE_PATH.with_suffix(f".json.{os.getpid()}.tmp")
+    temporary.write_text(json.dumps(state, indent=2) + "\n")
+    temporary.replace(MONITOR_STATE_PATH)
+
+
+def parse_mode(text: str) -> tuple[int, int, float] | None:
+    match = re.fullmatch(r"(\d+)x(\d+)@([\d.]+)(?:Hz)?", str(text).strip())
+    if not match:
+        return None
+    return int(match.group(1)), int(match.group(2)), float(match.group(3))
+
+
+def pick_monitor_mode(monitor: dict, target_w: int, target_h: int) -> str | None:
+    """Choose the best exact-resolution mode supported by the monitor."""
+    current_rate = float(monitor.get("refreshRate") or 60.0)
+    matches: list[float] = []
+    for raw in monitor.get("availableModes") or []:
+        parsed = parse_mode(raw)
+        if parsed and parsed[0] == target_w and parsed[1] == target_h:
+            matches.append(parsed[2])
+    if not matches:
+        return None
+    under_cap = [rate for rate in matches if rate <= current_rate + 0.05]
+    chosen = max(under_cap) if under_cap else min(matches, key=lambda rate: abs(rate - current_rate))
+    return f"{target_w}x{target_h}@{chosen:.2f}"
+
+
+def format_scale(scale: object) -> str:
+    try:
+        value = float(scale or 1)
+    except (TypeError, ValueError):
+        return "1"
+    if value <= 0:
+        return "1"
+    return str(int(value)) if value.is_integer() else f"{value:.2f}"
+
+
+def apply_hypr_monitor(output: str, mode: str, position: str, scale: object = 1) -> bool:
+    scale_str = format_scale(scale)
+    lua = f'hl.monitor({{ output = "{output}", mode = "{mode}", position = "{position}", scale = {scale_str} }})'
+    try:
+        result = subprocess.run(["hyprctl", "eval", lua], check=False, timeout=5, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return result.returncode == 0
+    except OSError:
+        return False
+
+
+def prepare_fullscreen_monitor(game: dict, monitor: dict | None) -> str:
+    """Switch the target monitor to match the game's resolution so XWayland fills the screen."""
+    if not monitor or not monitor.get("name"):
+        return ""
+    name = str(monitor["name"])
+    sync_game_from_disk(game)
+    target_w, target_h = game_size(game)
+    cur_w = int(monitor.get("width") or 0)
+    cur_h = int(monitor.get("height") or 0)
+    if (cur_w, cur_h) == (target_w, target_h):
+        return name
+    desired_mode = pick_monitor_mode(monitor, target_w, target_h)
+    if not desired_mode:
+        return name
+    position = f"{int(monitor.get('x') or 0)}x{int(monitor.get('y') or 0)}"
+    state = load_monitor_state()
+    if name not in state:
+        cur_rate = float(monitor.get("refreshRate") or 60.0)
+        state[name] = {
+            "gameId": game["id"],
+            "output": name,
+            "mode": f"{cur_w}x{cur_h}@{cur_rate:.2f}",
+            "position": position,
+            "scale": monitor.get("scale") or 1,
+        }
+        save_monitor_state(state)
+    if apply_hypr_monitor(name, desired_mode, position, 1):
+        cover_note(game, f"Switched {name} to {desired_mode} for fullscreen play.")
+    return name
+
+
+def restore_fullscreen_monitors(game_id: str = "", force: bool = False) -> None:
+    """Restore any monitor temporarily switched for a fullscreen game."""
+    state = load_monitor_state()
+    if not state:
+        return
+    if not force and game_id:
+        library = load_library()
+        if any(item["id"] != game_id and is_running(item) and item.get("fullscreen") for item in library["games"]):
+            return
+    remaining: dict = {}
+    for output, saved in state.items():
+        if not force and game_id and saved.get("gameId") not in (None, "", game_id):
+            remaining[output] = saved
+            continue
+        if isinstance(saved, dict) and saved.get("output") and saved.get("mode"):
+            apply_hypr_monitor(
+                str(saved["output"]),
+                str(saved["mode"]),
+                str(saved.get("position") or "auto"),
+                saved.get("scale") or 1,
+            )
+    save_monitor_state(remaining)
+
+
 def launch_command(game: dict, proton: Path, exe: Path, monitor: dict | None = None) -> list[str]:
     command = [str(proton), "run", exe.name]
-    if not game.get("fullscreen"):
+    if not (game.get("fullscreen") and game.get("gamescope")):
         return command
     gamescope = shutil.which("gamescope")
     if not gamescope:
@@ -1655,17 +1828,24 @@ def cover_window(game: dict, monitor_name: str = "") -> None:
             monitor = monitors[0]
         target = f"address:{address}"
         is_gamescope = "gamescope" in str((client or {}).get("class") or "").lower()
-        if not is_gamescope:
-            hypr_dispatch(f'hl.dsp.window.float({{ window = "{target}", action = "set" }})')
-        if monitor and monitor.get("name"):
-            hypr_dispatch(f'hl.dsp.window.move({{ window = "{target}", monitor = "{monitor["name"]}" }})')
-        hypr_dispatch(f'hl.dsp.focus({{ window = "{target}" }})')
-        client_mode = 2 if is_gamescope else 0
-        hypr_dispatch(
-            'hl.dsp.window.fullscreen_state({ window = "'
-            + target
-            + f'", internal = 2, client = {client_mode}, action = "set", layout_aware = false }})'
+        target_mon_id = (monitor or {}).get("id")
+        needs_place = (
+            (not is_gamescope and not client.get("floating"))
+            or (target_mon_id is not None and client.get("monitor") != target_mon_id)
+            or client.get("fullscreen") != 2
         )
+        if needs_place:
+            if not is_gamescope and not client.get("floating"):
+                hypr_dispatch(f'hl.dsp.window.float({{ window = "{target}", action = "set" }})')
+            if monitor and monitor.get("name") and (target_mon_id is None or client.get("monitor") != target_mon_id):
+                hypr_dispatch(f'hl.dsp.window.move({{ window = "{target}", monitor = "{monitor["name"]}" }})')
+            hypr_dispatch(f'hl.dsp.focus({{ window = "{target}" }})')
+            client_mode = 2 if is_gamescope else 0
+            hypr_dispatch(
+                'hl.dsp.window.fullscreen_state({ window = "'
+                + target
+                + f'", internal = 2, client = {client_mode}, action = "set", layout_aware = false }})'
+            )
         if not announced:
             name = monitor.get("name") if monitor else "the focused monitor"
             cover_note(game, f"Fullscreen is scaling the game over {name}.")
@@ -1689,6 +1869,7 @@ def watch_game(game_id: str) -> None:
         elapsed = time.time() - started
         if not running and (seen or elapsed > 90):
             break
+    restore_fullscreen_monitors(game_id)
     library = load_library()
     game = find_game(library, game_id)
     if game is None:
@@ -1801,7 +1982,7 @@ def cmd_play(body: dict) -> int:
     launch_log = LOG_DIR / f"{game['id']}.launch.log"
     handle = launch_log.open("ab", buffering=0)
     monitor = focused_monitor()
-    monitor_name = str((monitor or {}).get("name") or "")
+    monitor_name = prepare_fullscreen_monitor(game, monitor) if game.get("fullscreen") else str((monitor or {}).get("name") or "")
     command = launch_command(game, proton, exe, monitor)
     handle.write(f"\n--- launch {time.strftime('%Y-%m-%d %H:%M:%S')} ---\n".encode())
     handle.write((" ".join(command) + "\n").encode())
@@ -1815,6 +1996,7 @@ def cmd_play(body: dict) -> int:
             start_new_session=True,
         )
     except OSError as exc:
+        restore_fullscreen_monitors(game["id"])
         return fail(f"Could not start Proton: {exc}")
     if game.get("fullscreen"):
         start_cover(game, monitor_name)
@@ -1861,6 +2043,7 @@ def cmd_stop(body: dict) -> int:
     still = is_running(game)
     if still:
         return fail(f"{game.get('name')} is still running")
+    restore_fullscreen_monitors(game["id"])
     return ok({"message": f"Closed {game.get('name')}", "running": False})
 
 
@@ -1945,6 +2128,7 @@ def cmd_kill(body: dict) -> int:
     log_event("kill", f"Force closed {game.get('name')} ({killed} processes)", game["id"], "warn")
     if is_running(game):
         return fail(f"{game.get('name')} is still running")
+    restore_fullscreen_monitors(game["id"])
     return ok({"message": f"Force closed {game.get('name')}", "running": False})
 
 
