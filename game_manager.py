@@ -1897,11 +1897,30 @@ def apply_hypr_monitor(output: str, mode: str, position: str, scale: object = 1)
         return False
 
 
+def set_xrandr_primary(output: str) -> None:
+    """Point XWayland's primary display at the chosen monitor so Wine opens there at 1:1 scale."""
+    xrandr = shutil.which("xrandr")
+    if not xrandr or not output:
+        return
+    try:
+        subprocess.run(
+            [xrandr, "--output", output, "--primary"],
+            check=False,
+            timeout=3,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except OSError:
+        pass
+
+
 def prepare_fullscreen_monitor(game: dict, monitor: dict | None) -> str:
     """Switch the target monitor to match the game's resolution so XWayland fills the screen."""
     if not monitor or not monitor.get("name"):
         return ""
     name = str(monitor["name"])
+    set_xrandr_primary(name)
+    hypr_dispatch(f'hl.dsp.focus({{ monitor = "{name}" }})')
     sync_game_from_disk(game)
     target_w, target_h = game_size(game)
     cur_w = int(monitor.get("width") or 0)
@@ -2200,7 +2219,13 @@ def cmd_play(body: dict) -> int:
     launch_log = LOG_DIR / f"{game['id']}.launch.log"
     handle = launch_log.open("ab", buffering=0)
     monitor = resolve_monitor(game.get("monitor"))
-    monitor_name = prepare_fullscreen_monitor(game, monitor) if game.get("fullscreen") else str((monitor or {}).get("name") or "")
+    if game.get("fullscreen"):
+        monitor_name = prepare_fullscreen_monitor(game, monitor)
+    else:
+        monitor_name = str((monitor or {}).get("name") or "")
+        if monitor_name:
+            set_xrandr_primary(monitor_name)
+            hypr_dispatch(f'hl.dsp.focus({{ monitor = "{monitor_name}" }})')
     command = launch_command(game, proton, exe, monitor)
     handle.write(f"\n--- launch {time.strftime('%Y-%m-%d %H:%M:%S')} ---\n".encode())
     handle.write((" ".join(command) + "\n").encode())

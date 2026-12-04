@@ -832,7 +832,11 @@ def needed_dlls(exe: Path) -> tuple[str, set[str], dict[str, Path]]:
             continue
         seen.add(name)
         if name in local:
-            queue.extend(pe_imports(local[name])[1])
+            for dep in pe_imports(local[name])[1]:
+                # binkw32.dll embeds an optional mss32.dll reference even when using DirectSound.
+                if name == "binkw32.dll" and dep == "mss32.dll" and dep not in imports:
+                    continue
+                queue.append(dep)
             queue.extend(loaded_by_name(local[name]))
         else:
             external.add(name)
