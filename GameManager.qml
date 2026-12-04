@@ -13,18 +13,19 @@ Item {
     property string caption: "PLAY"
     property string glyph: "\uf04b"
     property bool primary: true
+    property bool focused: false
     signal clicked()
     implicitWidth: Math.max(primary ? Style.space(176) : Style.space(104), playRow.implicitWidth + Style.space(32))
     implicitHeight: Style.space(44)
     radius: Math.min(height / 2, root.steamRadius + Style.space(6))
     opacity: enabled ? 1 : 0.45
     color: {
-      if (play.primary) return playMouse.containsMouse ? Qt.lighter(root.steamBlue, 1.12) : root.steamBlue
-      return playMouse.containsMouse ? root.steamHover : root.steamCard
+      if (play.primary) return (playMouse.containsMouse || play.focused) ? Qt.lighter(root.steamBlue, 1.14) : root.steamBlue
+      return (playMouse.containsMouse || play.focused) ? root.steamHover : root.steamCard
     }
-    border.width: play.primary ? 0 : 1
-    border.color: root.steamLine
-    scale: playMouse.pressed ? 0.97 : 1
+    border.width: play.focused ? 2 : (play.primary ? 0 : 1)
+    border.color: play.focused ? (play.primary ? root.steamText : root.steamBlue) : root.steamLine
+    scale: playMouse.pressed ? 0.97 : (play.focused ? 1.03 : 1)
     Behavior on scale { NumberAnimation { duration: 90 } }
     Row {
       id: playRow
@@ -122,6 +123,7 @@ Item {
     id: tab
     property string caption: ""
     property bool active: false
+    property bool focused: false
     property string badge: ""
     signal clicked()
     implicitWidth: tabRow.implicitWidth
@@ -132,7 +134,7 @@ Item {
       anchors.verticalCenter: parent.verticalCenter
       Text {
         text: tab.caption
-        color: tab.active ? root.steamText : (tabMouse.containsMouse ? root.steamText : root.steamMuted)
+        color: (tab.active || tab.focused) ? root.steamText : (tabMouse.containsMouse ? root.steamText : root.steamMuted)
         font.family: root.fontFamily
         font.pixelSize: Style.font.body
         font.bold: true
@@ -160,9 +162,9 @@ Item {
     Rectangle {
       anchors.bottom: parent.bottom
       width: parent.width
-      height: tab.active ? 3 : 0
+      height: (tab.active || tab.focused) ? 3 : 0
       radius: 2
-      color: root.steamBlue
+      color: tab.focused ? root.steamText : root.steamBlue
     }
     MouseArea {
       id: tabMouse
@@ -209,13 +211,14 @@ Item {
     property string caption: ""
     property string glyph: ""
     property string hint: ""
+    property bool focused: false
     signal clicked()
     implicitWidth: chipRow.implicitWidth + Style.space(22)
     implicitHeight: Style.space(34)
     radius: height / 2
-    color: chipMouse.containsMouse ? root.steamHover : root.steamCard
-    border.width: 1
-    border.color: chipMouse.containsMouse ? root.steamBlue : root.steamLine
+    color: (chipMouse.containsMouse || chip.focused) ? root.steamHover : root.steamCard
+    border.width: chip.focused ? 2 : 1
+    border.color: (chipMouse.containsMouse || chip.focused) ? root.steamBlue : root.steamLine
     Row {
       id: chipRow
       anchors.centerIn: parent
@@ -673,6 +676,7 @@ Item {
   property int homeRow: 0
   property int homeCol: 0
   property int downloadIndex: 0
+  property int libActionIndex: 0
   property string focusZone: "content"
 
   property var settings: ({ pauseOnOpen: true })
@@ -693,6 +697,7 @@ Item {
   readonly property string version: (root.manifest && root.manifest.version) || ""
 
   property bool resMenuOpen: false
+  property int resMenuIndex: 0
   property real resMenuX: 0
   property real resMenuY: 0
   property string lightbox: ""
@@ -875,7 +880,10 @@ Item {
     root.selectedId = id
     root.view = "library"
     root.page = "overview"
+    root.focusZone = "content"
+    root.libActionIndex = 0
     root.fillDetails(true)
+    keyCatcher.forceActiveFocus()
   }
 
   function installedId(slug) {
@@ -1171,7 +1179,44 @@ Item {
     var point = item.mapToItem(window, 0, item.height + Style.space(6))
     root.resMenuX = point.x
     root.resMenuY = point.y
+    var cur = root.current()
+    var curIdx = cur ? root.resolutions.indexOf(cur.resolution) : -1
+    root.resMenuIndex = curIdx >= 0 ? curIdx : 0
     root.resMenuOpen = true
+  }
+
+  function heroActions(hero) {
+    if (!hero) return ["store"]
+    return hero.running ? ["play", "details", "quit", "kill"] : ["play", "details"]
+  }
+
+  function heroActionId() {
+    var hero = root.heroGame()
+    var acts = root.heroActions(hero)
+    var idx = Math.max(0, Math.min(acts.length - 1, root.homeCol))
+    return acts[idx] || "play"
+  }
+
+  function libraryActions(cur) {
+    if (!cur) return []
+    var acts = ["play"]
+    if (cur.running) {
+      acts.push("quit")
+      acts.push("kill")
+    }
+    acts.push("fullscreen")
+    acts.push("res")
+    if (root.gpus.length > 0) acts.push("gpu")
+    acts.push("doctor")
+    return acts
+  }
+
+  function libraryActionId() {
+    var cur = root.current()
+    var acts = root.libraryActions(cur)
+    if (!acts.length) return ""
+    var idx = Math.max(0, Math.min(acts.length - 1, root.libActionIndex))
+    return acts[idx]
   }
 
   function tint(name) {
@@ -1259,12 +1304,18 @@ Item {
         root.focusZone = "content"
         return
       }
-      if (root.focusZone === "content") {
-        root.focusZone = "nav"
+      if (!backwards) {
+        if (root.focusZone === "content") { root.focusZone = "actions"; root.libActionIndex = 0; return }
+        if (root.focusZone === "actions") { root.focusZone = "tabs"; return }
+        if (root.focusZone === "tabs") { root.focusZone = "nav"; return }
+        root.focusZone = "content"
+        searchField.input.forceActiveFocus()
         return
       }
-      root.focusZone = "content"
-      searchField.input.forceActiveFocus()
+      if (root.focusZone === "nav") { root.focusZone = "tabs"; return }
+      if (root.focusZone === "tabs") { root.focusZone = "actions"; return }
+      if (root.focusZone === "actions") { root.focusZone = "content"; return }
+      root.focusZone = "nav"
       return
     }
     if (root.view === "home") {
@@ -1297,6 +1348,16 @@ Item {
   }
 
   function activateFocused() {
+    if (root.resMenuOpen) {
+      if (root.resolutions.length > 0) {
+        var rIdx = Math.max(0, Math.min(root.resolutions.length - 1, root.resMenuIndex))
+        root.resMenuOpen = false
+        root.update({ resolution: root.resolutions[rIdx] })
+      } else {
+        root.resMenuOpen = false
+      }
+      return
+    }
     if (root.focusZone === "nav") {
       root.focusZone = "content"
       return
@@ -1304,11 +1365,20 @@ Item {
     if (root.view === "home") {
       if (root.homeRow === 0) {
         var hero = root.heroGame()
-        if (hero) hero.running ? root.dismiss() : root.play(hero.id)
-        else root.view = "store"
-      } else if (root.homeRow === 1 && games.count > 0) {
-        var gIdx = Math.max(0, Math.min(games.count - 1, root.homeCol))
-        root.selectGame(games.get(gIdx).gameId)
+        var act = root.heroActionId()
+        if (!hero || act === "store") root.view = "store"
+        else if (act === "play") hero.running ? root.dismiss() : root.play(hero.id)
+        else if (act === "details") root.selectGame(hero.id)
+        else if (act === "quit") root.run("stop", { id: hero.id })
+        else if (act === "kill") root.run("kill", { id: hero.id })
+      } else if (root.homeRow === 1 && games.count >= 0) {
+        if (root.homeCol >= games.count) {
+          root.view = "store"
+          root.focusZone = "content"
+        } else if (games.count > 0) {
+          var gIdx = Math.max(0, Math.min(games.count - 1, root.homeCol))
+          root.selectGame(games.get(gIdx).gameId)
+        }
       } else if (root.homeRow === 2 && featuredItems.count > 0) {
         var fIdx = Math.max(0, Math.min(featuredItems.count - 1, root.homeCol))
         root.view = "store"
@@ -1319,7 +1389,19 @@ Item {
     }
     if (root.view === "library") {
       var cur = root.current()
-      if (cur) cur.running ? root.dismiss() : root.play(cur.id)
+      if (!cur) return
+      if (root.focusZone === "actions") {
+        var libAct = root.libraryActionId()
+        if (libAct === "play") cur.running ? root.dismiss() : root.play(cur.id)
+        else if (libAct === "quit" && cur.running) root.run("stop", { id: root.selectedId })
+        else if (libAct === "kill" && cur.running) root.run("kill", { id: root.selectedId })
+        else if (libAct === "fullscreen") root.update({ fullscreen: !cur.fullscreen })
+        else if (libAct === "res") root.resMenuOpen ? root.resMenuOpen = false : root.openResMenu(resChip)
+        else if (libAct === "gpu") root.nextGpu()
+        else if (libAct === "doctor") root.run("doctor", { id: root.selectedId, fix: true })
+        return
+      }
+      cur.running ? root.dismiss() : root.play(cur.id)
       return
     }
     if (root.view === "store") {
@@ -1619,7 +1701,7 @@ Item {
       border.color: root.steamLine
 
       MouseArea { anchors.fill: parent; onClicked: root.resMenuOpen = false }
-      Item {
+      FocusScope {
         id: keyCatcher
         anchors.fill: parent
         focus: true
@@ -1670,6 +1752,23 @@ Item {
           }
           if (inputFocused) return
 
+          if (root.resMenuOpen) {
+            if (event.key === Qt.Key_Up) {
+              root.resMenuIndex = Math.max(0, root.resMenuIndex - 1)
+              event.accepted = true
+              return
+            }
+            if (event.key === Qt.Key_Down) {
+              root.resMenuIndex = Math.min(Math.max(0, root.resolutions.length - 1), root.resMenuIndex + 1)
+              event.accepted = true
+              return
+            }
+            if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+              root.activateFocused()
+              event.accepted = true
+              return
+            }
+          }
           if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) {
             root.cycleFocus((event.key === Qt.Key_Backtab) || !!(event.modifiers & Qt.ShiftModifier))
             event.accepted = true
@@ -1730,17 +1829,59 @@ Item {
             return
           }
           if (root.view === "library") {
+            var curLib = root.current()
+            var libActs = root.libraryActions(curLib)
+            if (root.focusZone === "actions") {
+              if (event.key === Qt.Key_Up) { root.focusZone = "nav"; event.accepted = true; return }
+              if (event.key === Qt.Key_Down) { root.focusZone = "tabs"; event.accepted = true; return }
+              if (event.key === Qt.Key_Left) {
+                if (root.libActionIndex > 0) root.libActionIndex--
+                else root.focusZone = "content"
+                event.accepted = true
+                return
+              }
+              if (event.key === Qt.Key_Right && libActs.length > 0) {
+                root.libActionIndex = Math.min(libActs.length - 1, root.libActionIndex + 1)
+                event.accepted = true
+                return
+              }
+            }
+            if (root.focusZone === "tabs") {
+              var libTabs = ["overview", "settings", "files", "log"]
+              if (event.key === Qt.Key_Up) { root.focusZone = "actions"; event.accepted = true; return }
+              if (event.key === Qt.Key_Left) {
+                if (libTabs.indexOf(root.page) <= 0) root.focusZone = "content"
+                else root.stepLibraryTab(-1)
+                event.accepted = true
+                return
+              }
+              if (event.key === Qt.Key_Right) { root.stepLibraryTab(1); event.accepted = true; return }
+            }
             if (event.key === Qt.Key_Up) {
               if (!root.stepLibrary(-1)) root.focusZone = "nav"
               event.accepted = true
               return
             }
             if (event.key === Qt.Key_Down) { root.stepLibrary(1); event.accepted = true; return }
+            if (event.key === Qt.Key_Right) {
+              if (libActs.length > 0) {
+                root.focusZone = "actions"
+                root.libActionIndex = 0
+              } else {
+                root.stepLibraryTab(1)
+              }
+              event.accepted = true
+              return
+            }
             if (event.key === Qt.Key_Left) { root.stepLibraryTab(-1); event.accepted = true; return }
-            if (event.key === Qt.Key_Right) { root.stepLibraryTab(1); event.accepted = true; return }
           }
           if (root.view === "store") {
             if (root.focusZone === "detail") {
+              if (event.key === Qt.Key_Left) {
+                root.focusZone = "content"
+                event.accepted = true
+                return
+              }
               var dStep = event.key === Qt.Key_Down ? 0.25 : (event.key === Qt.Key_Up ? -0.25 : 0)
               if (dStep !== 0) {
                 var dLimit = Math.max(0, storeDetailFlick.contentHeight - storeDetailFlick.height)
@@ -1799,9 +1940,18 @@ Item {
               event.accepted = true
               return
             }
-            if (root.homeRow === 1 && games.count > 0 && (event.key === Qt.Key_Left || event.key === Qt.Key_Right)) {
-              root.homeCol = Math.max(0, Math.min(games.count - 1, root.homeCol + (event.key === Qt.Key_Right ? 1 : -1)))
-              yourGamesList.positionViewAtIndex(root.homeCol, ListView.Contain)
+            if (root.homeRow === 0 && (event.key === Qt.Key_Left || event.key === Qt.Key_Right)) {
+              var hActs = root.heroActions(root.heroGame())
+              if (hActs.length > 0) {
+                root.homeCol = Math.max(0, Math.min(hActs.length - 1, root.homeCol + (event.key === Qt.Key_Right ? 1 : -1)))
+              }
+              event.accepted = true
+              return
+            }
+            if (root.homeRow === 1 && (event.key === Qt.Key_Left || event.key === Qt.Key_Right)) {
+              root.homeCol = Math.max(0, Math.min(games.count, root.homeCol + (event.key === Qt.Key_Right ? 1 : -1)))
+              if (root.homeCol < games.count) yourGamesList.positionViewAtIndex(root.homeCol, ListView.Contain)
+              else yourGamesList.positionViewAtEnd()
               event.accepted = true
               return
             }
@@ -1838,9 +1988,8 @@ Item {
             event.accepted = true
           }
         }
-      }
 
-      ColumnLayout {
+        ColumnLayout {
         anchors.fill: parent
         spacing: 0
 
@@ -2091,6 +2240,7 @@ Item {
                   PlayButton {
                     caption: "BROWSE THE STORE"
                     glyph: "\uf07a"
+                    focused: root.view === "home" && root.focusZone === "content" && root.homeRow === 0
                     onClicked: root.view = "store"
                   }
                 }
@@ -2150,6 +2300,7 @@ Item {
                         property var hero: parent.parent.hero
                         caption: hero && hero.running ? "RESUME" : "PLAY"
                         enabled: !root.busy && !!hero
+                        focused: root.view === "home" && root.focusZone === "content" && root.homeRow === 0 && root.heroActionId() === "play"
                         onClicked: hero.running ? root.dismiss() : root.play(hero.id)
                       }
                       PlayButton {
@@ -2157,6 +2308,7 @@ Item {
                         caption: "DETAILS"
                         glyph: "\uf05a"
                         primary: false
+                        focused: root.view === "home" && root.focusZone === "content" && root.homeRow === 0 && root.heroActionId() === "details"
                         onClicked: root.selectGame(hero.id)
                       }
                       PlayButton {
@@ -2165,6 +2317,7 @@ Item {
                         caption: "QUIT"
                         glyph: "\uf00d"
                         primary: false
+                        focused: root.view === "home" && root.focusZone === "content" && root.homeRow === 0 && root.heroActionId() === "quit"
                         onClicked: root.run("stop", { id: hero.id })
                       }
                       PlayButton {
@@ -2173,6 +2326,7 @@ Item {
                         caption: "FORCE CLOSE"
                         glyph: "\uf0e7"
                         primary: false
+                        focused: root.view === "home" && root.focusZone === "content" && root.homeRow === 0 && root.heroActionId() === "kill"
                         onClicked: root.run("kill", { id: hero.id })
                       }
                     }
@@ -2324,9 +2478,10 @@ Item {
                       width: Style.space(176)
                       height: parent.height
                       radius: root.steamRadius + Style.space(4)
-                      color: addTileMouse.containsMouse ? root.steamHover : root.steamCard
-                      border.width: 1
-                      border.color: addTileMouse.containsMouse ? root.steamBlue : root.steamLine
+                      property bool tileFocused: root.view === "home" && root.focusZone === "content" && root.homeRow === 1 && root.homeCol === games.count
+                      color: (addTileMouse.containsMouse || tileFocused) ? root.steamHover : root.steamCard
+                      border.width: tileFocused ? 2 : 1
+                      border.color: (addTileMouse.containsMouse || tileFocused) ? root.steamBlue : root.steamLine
                       Column {
                         anchors.centerIn: parent
                         spacing: Style.space(10)
@@ -2717,6 +2872,7 @@ Item {
                 PlayButton {
                   caption: root.current() && root.current().running ? "RESUME" : "PLAY"
                   enabled: !root.busy && !!root.current()
+                  focused: root.view === "library" && root.focusZone === "actions" && root.libraryActionId() === "play"
                   onClicked: root.current().running ? root.dismiss() : root.play(root.selectedId)
                 }
                 PlayButton {
@@ -2724,6 +2880,7 @@ Item {
                   glyph: "\uf00d"
                   primary: false
                   enabled: !root.busy && !!root.current() && root.current().running
+                  focused: root.view === "library" && root.focusZone === "actions" && root.libraryActionId() === "quit"
                   onClicked: root.run("stop", { id: root.selectedId })
                 }
                 PlayButton {
@@ -2731,12 +2888,14 @@ Item {
                   caption: "FORCE CLOSE"
                   glyph: "\uf0e7"
                   primary: false
+                  focused: root.view === "library" && root.focusZone === "actions" && root.libraryActionId() === "kill"
                   onClicked: root.run("kill", { id: root.selectedId })
                 }
                 Item { width: Style.space(6); height: 1 }
                 Chip {
                   glyph: root.current() && root.current().fullscreen ? "\uf065" : "\uf2d0"
                   caption: root.current() && root.current().fullscreen ? "Fullscreen" : "Windowed"
+                  focused: root.view === "library" && root.focusZone === "actions" && root.libraryActionId() === "fullscreen"
                   onClicked: root.update({ fullscreen: !(root.current() && root.current().fullscreen) })
                 }
                 Chip {
@@ -2744,6 +2903,7 @@ Item {
                   glyph: "\uf108"
                   caption: root.current() ? root.current().resolution : ""
                   hint: "\uf078"
+                  focused: root.view === "library" && root.focusZone === "actions" && root.libraryActionId() === "res"
                   onClicked: root.resMenuOpen ? root.resMenuOpen = false : root.openResMenu(resChip)
                 }
                 Chip {
@@ -2751,11 +2911,13 @@ Item {
                   glyph: "\uf2db"
                   caption: root.current() ? root.gpuName(root.current().gpu) : ""
                   hint: root.gpus.length > 1 ? "\uf021" : ""
+                  focused: root.view === "library" && root.focusZone === "actions" && root.libraryActionId() === "gpu"
                   onClicked: root.nextGpu()
                 }
                 Chip {
                   glyph: "\uf0f1"
                   caption: root.busy && root.pending === "doctor" ? "Checking…" : "Check & fix"
+                  focused: root.view === "library" && root.focusZone === "actions" && root.libraryActionId() === "doctor"
                   onClicked: root.run("doctor", { id: root.selectedId, fix: true })
                 }
               }
@@ -2768,23 +2930,27 @@ Item {
                 TabLabel {
                   caption: "Overview"
                   active: root.page === "overview"
+                  focused: root.view === "library" && root.focusZone === "tabs" && root.page === "overview"
                   badge: root.current() && root.current().health && root.current().health.problems && root.current().health.problems.length ? "!" : ""
                   onClicked: root.page = "overview"
                 }
                 TabLabel {
                   caption: "Settings"
                   active: root.page === "settings"
+                  focused: root.view === "library" && root.focusZone === "tabs" && root.page === "settings"
                   onClicked: root.page = "settings"
                 }
                 TabLabel {
                   caption: "Files"
                   active: root.page === "files"
+                  focused: root.view === "library" && root.focusZone === "tabs" && root.page === "files"
                   badge: files.count > 0 && root.missingCount() > 0 ? String(root.missingCount()) : ""
                   onClicked: root.page = "files"
                 }
                 TabLabel {
                   caption: "Log"
                   active: root.page === "log"
+                  focused: root.view === "library" && root.focusZone === "tabs" && root.page === "log"
                   onClicked: {
                     root.page = "log"
                     root.fetchLogs()
@@ -4056,6 +4222,7 @@ Item {
                       property bool working: !!job && job.state !== "done" && job.state !== "error" && job.state !== "cancelled"
                       visible: storeDetailColumn.owned === "" && !working
                       enabled: !root.busy && !!game && game.files && game.files.length > 0
+                      focused: root.view === "store" && root.focusZone === "detail"
                       glyph: "\uf019"
                       caption: {
                         if (!game) return "INSTALL"
@@ -4070,6 +4237,7 @@ Item {
                     PlayButton {
                       width: parent.width
                       visible: storeDetailColumn.owned !== ""
+                      focused: root.view === "store" && root.focusZone === "detail"
                       caption: "PLAY"
                       onClicked: root.play(storeDetailColumn.owned)
                     }
@@ -4454,12 +4622,16 @@ Item {
           Repeater {
             model: root.resolutions
             Rectangle {
+              required property int index
               required property string modelData
               width: resColumn.width
               height: Style.space(32)
               radius: root.steamRadius + 2
               property bool chosen: !!root.current() && root.current().resolution === modelData
-              color: chosen ? root.steamSelected : (resMouse.containsMouse ? root.steamHover : "transparent")
+              property bool highlighted: root.resMenuIndex === index
+              color: chosen ? root.steamSelected : ((resMouse.containsMouse || highlighted) ? root.steamHover : "transparent")
+              border.width: highlighted ? 1 : 0
+              border.color: root.steamBlue
               Text {
                 anchors.verticalCenter: parent.verticalCenter
                 x: Style.space(12)
@@ -4500,6 +4672,7 @@ Item {
           cursorShape: Qt.PointingHandCursor
           onClicked: root.lightbox = ""
         }
+      }
       }
     }
   }
