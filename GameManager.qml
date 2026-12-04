@@ -1066,11 +1066,12 @@ Item {
       games.clear()
       for (var i = 0; i < root.gamesRaw.length; i++) {
         var game = root.gamesRaw[i]
-        games.append({ gameId: game.id, gameName: game.name, running: !!game.running, cover: game.cover || "", genres: game.genres || "" })
+        games.append({ gameId: game.id, gameName: game.name, running: !!game.running, installing: !!game.installing, cover: game.cover || "", genres: game.genres || "" })
       }
     } else {
       for (var k = 0; k < root.gamesRaw.length; k++) {
         games.setProperty(k, "running", !!root.gamesRaw[k].running)
+        games.setProperty(k, "installing", !!root.gamesRaw[k].installing)
         games.setProperty(k, "cover", root.gamesRaw[k].cover || "")
         games.setProperty(k, "genres", root.gamesRaw[k].genres || "")
       }
@@ -1437,6 +1438,7 @@ Item {
         var hero = root.heroGame()
         var act = root.heroActionId()
         if (!hero || act === "store") root.view = "store"
+        else if (hero.installing) return
         else if (act === "play") hero.running ? root.dismiss() : root.play(hero.id)
         else if (act === "details") root.selectGame(hero.id)
         else if (act === "quit") root.run("stop", { id: hero.id })
@@ -1462,7 +1464,9 @@ Item {
       if (!cur) return
       if (root.focusZone === "actions") {
         var libAct = root.libraryActionId()
-        if (libAct === "play") cur.running ? root.dismiss() : root.play(cur.id)
+        if (libAct === "play") {
+          if (!cur.installing) cur.running ? root.dismiss() : root.play(cur.id)
+        }
         else if (libAct === "quit" && cur.running) root.run("stop", { id: root.selectedId })
         else if (libAct === "kill" && cur.running) root.run("kill", { id: root.selectedId })
         else if (libAct === "fullscreen") root.update({ fullscreen: !cur.fullscreen })
@@ -1472,7 +1476,7 @@ Item {
         else if (libAct === "doctor") root.run("doctor", { id: root.selectedId, fix: true })
         return
       }
-      cur.running ? root.dismiss() : root.play(cur.id)
+      if (!cur.installing) cur.running ? root.dismiss() : root.play(cur.id)
       return
     }
     if (root.view === "store") {
@@ -2376,7 +2380,7 @@ Item {
                     spacing: Style.space(12)
                     property var hero: parent.parent.hero
                     Text {
-                      text: parent.hero && parent.hero.running ? (parent.hero.paused ? "\uf04c  PAUSED" : "\uf111  NOW PLAYING") : (parent.hero && parent.hero.lastPlayed ? "CONTINUE PLAYING" : "READY TO PLAY")
+                      text: parent.hero && parent.hero.installing ? "\uf019  INSTALLING" : (parent.hero && parent.hero.running ? (parent.hero.paused ? "\uf04c  PAUSED" : "\uf111  NOW PLAYING") : (parent.hero && parent.hero.lastPlayed ? "CONTINUE PLAYING" : "READY TO PLAY"))
                       color: root.steamBlue
                       font.family: root.fontFamily
                       font.pixelSize: Style.font.bodySmall
@@ -2417,10 +2421,11 @@ Item {
                       topPadding: Style.space(6)
                       PlayButton {
                         property var hero: parent.parent.hero
-                        caption: hero && hero.running ? "RESUME" : "PLAY"
-                        enabled: !root.busy && !!hero
+                        caption: hero && hero.installing ? "INSTALLING…" : (hero && hero.running ? "RESUME" : "PLAY")
+                        glyph: hero && hero.installing ? "\uf110" : "\uf04b"
+                        enabled: !root.busy && !!hero && !hero.installing
                         focused: root.view === "home" && root.focusZone === "content" && root.homeRow === 0 && root.heroActionId() === "play"
-                        onClicked: hero.running ? root.dismiss() : root.play(hero.id)
+                        onClicked: if (!hero.installing) (hero.running ? root.dismiss() : root.play(hero.id))
                       }
                       PlayButton {
                         property var hero: parent.parent.hero
@@ -2580,13 +2585,14 @@ Item {
                     required property string gameName
                     required property string cover
                     required property bool running
+                    required property bool installing
                     required property string genres
                     width: Style.space(176)
                     label: gameName
-                    subtitle: running ? "Playing now" : genres
+                    subtitle: installing ? "Installing…" : (running ? "Playing now" : genres)
                     art: cover
                     selected: root.view === "home" && root.homeRow === 1 && root.homeCol === index
-                    badge: running ? "PLAYING" : ""
+                    badge: installing ? "INSTALLING" : (running ? "PLAYING" : "")
                     onClicked: root.selectGame(gameId)
                   }
                   footer: Item {
@@ -2953,7 +2959,7 @@ Item {
                     width: parent.width - libraryCover.width - Style.space(22)
                     spacing: Style.space(8)
                     Text {
-                      text: root.current() && root.current().running ? "\uf111  NOW PLAYING" : "READY TO PLAY"
+                      text: root.current() && root.current().installing ? "\uf019  INSTALLING" : (root.current() && root.current().running ? "\uf111  NOW PLAYING" : "READY TO PLAY")
                       color: root.steamBlue
                       font.family: root.fontFamily
                       font.pixelSize: Style.font.bodySmall
@@ -2989,10 +2995,11 @@ Item {
                 Layout.bottomMargin: Style.space(10)
                 spacing: Style.space(10)
                 PlayButton {
-                  caption: root.current() && root.current().running ? "RESUME" : "PLAY"
-                  enabled: !root.busy && !!root.current()
+                  caption: root.current() && root.current().installing ? "INSTALLING…" : (root.current() && root.current().running ? "RESUME" : "PLAY")
+                  glyph: root.current() && root.current().installing ? "\uf110" : "\uf04b"
+                  enabled: !root.busy && !!root.current() && !root.current().installing
                   focused: root.view === "library" && root.focusZone === "actions" && root.libraryActionId() === "play"
-                  onClicked: root.current().running ? root.dismiss() : root.play(root.selectedId)
+                  onClicked: if (!root.current().installing) (root.current().running ? root.dismiss() : root.play(root.selectedId))
                 }
                 PlayButton {
                   caption: "QUIT"
@@ -4395,7 +4402,9 @@ Item {
                     }
                     PlayButton {
                       width: parent.width
-                      visible: storeDetailColumn.owned !== ""
+                      property var job: storeDetailColumn.job
+                      property bool working: !!job && job.state !== "done" && job.state !== "error" && job.state !== "cancelled"
+                      visible: storeDetailColumn.owned !== "" && !working
                       focused: root.view === "store" && root.focusZone === "detail"
                       caption: "PLAY"
                       onClicked: root.play(storeDetailColumn.owned)

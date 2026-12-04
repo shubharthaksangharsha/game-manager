@@ -872,6 +872,19 @@ def in_games_dir(game: dict) -> bool:
     return True
 
 
+def is_installing(game: dict) -> bool:
+    if game.get("installing"):
+        return True
+    slug = str(game.get("store") or "")
+    gid = str(game.get("id") or "")
+    for job in store.load_jobs():
+        if job.get("state") in store.ACTIVE_JOB_STATES and (
+            (slug and job.get("slug") == slug) or (gid and job.get("gameId") == gid)
+        ):
+            return True
+    return False
+
+
 def public_game(game: dict) -> dict:
     sync_game_from_disk(game)
     exe = Path(game.get("exe") or "")
@@ -904,6 +917,7 @@ def public_game(game: dict) -> dict:
         "inGames": in_games_dir(game),
         "exists": exe.is_file(),
         "running": is_running(game),
+        "installing": is_installing(game),
         "fullscreen": bool(game.get("fullscreen")),
         "resolution": game.get("resolution") or "1024x768",
         "resolutions": RESOLUTIONS,
@@ -1072,6 +1086,8 @@ def cmd_remove(body: dict) -> int:
     game = find_game(library, str(body.get("id") or ""))
     if game is None:
         return fail("That game is not in the library")
+    if is_installing(game):
+        return fail(f"{game.get('name')} is still installing. Wait for setup to finish.")
     if is_running(game):
         return fail("Quit the game before removing it")
     library["games"] = [item for item in library["games"] if item["id"] != game["id"]]
@@ -1192,6 +1208,8 @@ def cmd_move(body: dict) -> int:
     game = find_game(library, str(body.get("id") or ""))
     if game is None:
         return fail("That game is not in the library")
+    if is_installing(game):
+        return fail(f"{game.get('name')} is still installing. Wait for setup to finish.")
     if is_running(game):
         return fail("Quit the game before moving it")
     if in_games_dir(game):
@@ -1523,6 +1541,7 @@ def install_worker(slug: str, file_name: str) -> None:
         game = fresh_game(title, exe, game_id)
         game["store"] = slug
         game["installDir"] = str(target)
+        game["installing"] = True
         library["games"].append(game)
         save_library(library)
         job.set(state="fixing", message="Checking the files the game needs", gameId=game_id)
@@ -1531,6 +1550,11 @@ def install_worker(slug: str, file_name: str) -> None:
         report = run_doctor(game_id, fix=bool(prefs["autoFix"]))
         if prefs["deleteArchives"]:
             archive.unlink(missing_ok=True)
+        library = load_library()
+        saved = find_game(library, game_id)
+        if saved is not None:
+            saved.pop("installing", None)
+            save_library(library)
         note = f"{title} is ready to play."
         if report.get("fixed"):
             note += " Added " + ", ".join(report["fixed"]) + "."
@@ -1581,7 +1605,7 @@ def run_setup(setup: Path, game_id: str) -> Path | None:
     subprocess.run([str(proton), "waitforexitandrun", setup.name], cwd=str(setup.parent), env=env, check=False)
     drive = prefix / "pfx" / "drive_c"
     found = []
-    for folder in (drive / "Program Files (x86)", drive / "Program Files", drive / "Games"):
+    for folder in (drive / "Program Files (x86)", drive / "Program Files", drive / "Games", drive):
         if not folder.is_dir():
             continue
         for path in folder.rglob("*.exe"):
@@ -1590,10 +1614,15 @@ def run_setup(setup: Path, game_id: str) -> Path | None:
             except OSError:
                 continue
             try:
+                rel_parts = [part.lower() for part in path.relative_to(drive).parts[:-1]]
                 parts = {part.lower() for part in path.relative_to(folder).parent.parts}
             except ValueError:
-                parts = set()
+                rel_parts, parts = [], set()
+            if rel_parts and rel_parts[0] in ("windows", "users", "programdata"):
+                continue
             if parts & store.SKIP_DIRS:
+                continue
+            if path.stem.lower() in ("iexplore", "wmplayer", "wordpad"):
                 continue
             if stat.st_mtime >= started - 5 and stat.st_size > 150_000 and not store.SKIP_EXE.search(path.stem):
                 is_launcher = "launcher" in path.stem.lower()
@@ -2147,6 +2176,8 @@ def cmd_play(body: dict) -> int:
     game = find_game(library, str(body.get("id") or ""))
     if game is None:
         return fail("That game is not in the library")
+    if is_installing(game):
+        return fail(f"{game.get('name')} is still installing. Wait for setup to finish.")
     if is_running(game):
         return ok({"message": f"{game.get('name')} is already running", "running": True})
     proton = proton_path()
@@ -2330,6 +2361,8 @@ def cmd_restart(body: dict) -> int:
     game = find_game(library, str(body.get("id") or ""))
     if game is None:
         return fail("That game is not in the library")
+    if is_installing(game):
+        return fail(f"{game.get('name')} is still installing. Wait for setup to finish.")
     if is_running(game):
         with open(os.devnull, "w") as quiet:
             stdout, sys.stdout = sys.stdout, quiet

@@ -58,12 +58,12 @@ REDIST_NAMES = (
 SKIP_EXE = re.compile(
     r"(setup|install|unins|uninst|config|dxsetup|dxwebsetup|vcredist|dotnet|redist|crash|report|"
     r"update|patch|regist|autorun|keygen|ereg|directx|physx|benchmark|editor|server|unwise|"
-    r"^net$|^msxml|openal|gamespy|punkbuster|securom)",
+    r"^net$|^msxml|^steam$|openal|gamespy|punkbuster|securom)",
     re.I,
 )
 SKIP_DIRS = {
     "redist", "_commonredist", "commonredist", "directx", "support",
-    "dotnet", "vcredist", "prereq", "prereqs", "tools", "extras", "manual", "goodies",
+    "dotnet", "vcredist", "prereq", "prereqs", "tools", "extras", "manual", "goodies", "steam",
 }
 ACTIVE_JOB_STATES = ("queued", "resolving", "downloading", "installing", "setup", "fixing")
 
