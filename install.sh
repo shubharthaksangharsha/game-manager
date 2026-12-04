@@ -89,6 +89,16 @@ if [[ -f $BINDINGS ]] && ! grep -q 'game.manager' "$BINDINGS"; then
 fi
 ok "Super + Ctrl + G opens Game Manager"
 
+step "Display tools"
+if command -v xrandr >/dev/null; then
+  ok "xrandr is installed"
+elif command -v pacman >/dev/null && ask "xorg-xrandr keeps fullscreen games on the right display. Install it now?"; then
+  sudo pacman -S --needed --noconfirm xorg-xrandr
+  ok "xorg-xrandr installed"
+else
+  warn "xrandr is missing. Install xorg-xrandr for multi-monitor fullscreen placement."
+fi
+
 step "Steam"
 if command -v steam >/dev/null; then
   ok "Steam is installed"

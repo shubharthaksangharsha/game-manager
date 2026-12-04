@@ -40,6 +40,7 @@ DEFAULT_SETTINGS = {
     "defaultResolution": "1024x768",
     "defaultGpu": "auto",
     "defaultMonitor": "kogan",
+    "lockMouse": True,
     "proton": "auto",
 }
 ERROR_LINE = re.compile(r"err|fail|crash|exception|missing|not found|unhandled|warn|closed after", re.I)
@@ -805,6 +806,18 @@ def apply_ini_resolution(game: dict) -> None:
         updated, count_y = re.subn(r"^(ScreenDY\s*=\s*)\d+", rf"\g<1>{match.group(2)}", updated, count=1, flags=re.M)
         if (count_x or count_y) and updated != text:
             dwarves_ini.write_text(updated)
+    user_reg = steam_root() / "steamapps" / "compatdata" / game["id"] / "pfx" / "user.reg"
+    if user_reg.is_file():
+        text = user_reg.read_text(errors="replace")
+        updated, count = re.subn(
+            r'(\[Software\\\\Activision\\\\[^\]\r\n]+\\\\Settings\][^\[]*?"Resolution"=)"\d+x\d+"',
+            rf'\g<1>"{resolution}"',
+            text,
+            count=1,
+            flags=re.S,
+        )
+        if count and updated != text:
+            user_reg.write_text(updated)
 
 
 def sync_game_from_disk(game: dict) -> None:
@@ -1706,6 +1719,12 @@ def run_doctor(game_id: str, fix: bool) -> dict:
             fixed.append("OpenGL renderer (DXVK failed in the last run)")
         else:
             problems.append("DXVK failed in the last run. Turn on the OpenGL renderer.")
+    if game.get("wined3d") and ("NtUserChangeDisplaySettings" in text or "Failed to set display mode" in text):
+        if fix:
+            game["wined3d"] = False
+            fixed.append("DXVK renderer (OpenGL display mode failed)")
+        else:
+            problems.append("OpenGL display mode failed. Switch back to DXVK.")
     if hints["vulkan"]:
         problems.append("Vulkan failed to start. Try the other GPU or install the 32-bit drivers.")
     game["dllOverrides"] = ",".join(overrides)
@@ -1914,8 +1933,42 @@ def set_xrandr_primary(output: str) -> None:
         pass
 
 
+def ensure_mouse_warp(game: dict) -> None:
+    """Keep DirectInput/mouse locked inside the game window when lockMouse is enabled."""
+    if not settings().get("lockMouse", True):
+        return
+    user_reg = steam_root() / "steamapps" / "compatdata" / game["id"] / "pfx" / "user.reg"
+    if not user_reg.is_file():
+        return
+    try:
+        text = user_reg.read_text(errors="replace")
+    except OSError:
+        return
+    if "[Software\\\\Wine\\\\DirectInput]" in text:
+        updated, count = re.subn(
+            r'(\[Software\\\\Wine\\\\DirectInput\][^\[]*?"MouseWarpOverride"=)"[^"]*"',
+            r'\g<1>"force"',
+            text,
+            count=1,
+            flags=re.S,
+        )
+        if count == 0:
+            updated = text.replace(
+                "[Software\\\\Wine\\\\DirectInput]",
+                '[Software\\\\Wine\\\\DirectInput]\n"MouseWarpOverride"="force"',
+                1,
+            )
+    else:
+        updated = text.rstrip() + '\n\n[Software\\\\Wine\\\\DirectInput]\n"MouseWarpOverride"="force"\n'
+    if updated != text:
+        try:
+            user_reg.write_text(updated)
+        except OSError:
+            pass
+
+
 def prepare_fullscreen_monitor(game: dict, monitor: dict | None) -> str:
-    """Switch the target monitor to match the game's resolution so XWayland fills the screen."""
+    """Switch the target monitor to match the game's resolution and confine cursor to it."""
     if not monitor or not monitor.get("name"):
         return ""
     name = str(monitor["name"])
@@ -1925,25 +1978,54 @@ def prepare_fullscreen_monitor(game: dict, monitor: dict | None) -> str:
     target_w, target_h = game_size(game)
     cur_w = int(monitor.get("width") or 0)
     cur_h = int(monitor.get("height") or 0)
-    if (cur_w, cur_h) == (target_w, target_h):
-        return name
-    desired_mode = pick_monitor_mode(monitor, target_w, target_h)
-    if not desired_mode:
-        return name
-    position = f"{int(monitor.get('x') or 0)}x{int(monitor.get('y') or 0)}"
+    target_x = int(monitor.get("x") or 0)
+    target_y = int(monitor.get("y") or 0)
+    position = f"{target_x}x{target_y}"
     state = load_monitor_state()
-    if name not in state:
-        cur_rate = float(monitor.get("refreshRate") or 60.0)
-        state[name] = {
-            "gameId": game["id"],
-            "output": name,
-            "mode": f"{cur_w}x{cur_h}@{cur_rate:.2f}",
-            "position": position,
-            "scale": monitor.get("scale") or 1,
-        }
-        save_monitor_state(state)
-    if apply_hypr_monitor(name, desired_mode, position, 1):
-        cover_note(game, f"Switched {name} to {desired_mode} for fullscreen play.")
+
+    desired_mode = pick_monitor_mode(monitor, target_w, target_h) if (cur_w, cur_h) != (target_w, target_h) else None
+    if desired_mode:
+        if name not in state:
+            cur_rate = float(monitor.get("refreshRate") or 60.0)
+            state[name] = {
+                "gameId": game["id"],
+                "output": name,
+                "mode": f"{cur_w}x{cur_h}@{cur_rate:.2f}",
+                "position": position,
+                "scale": monitor.get("scale") or 1,
+            }
+        if apply_hypr_monitor(name, desired_mode, position, 1):
+            cover_note(game, f"Switched {name} to {desired_mode} for fullscreen play.")
+
+    if settings().get("lockMouse", True):
+        offset_x = target_x - 200
+        offset_y = target_y - 200
+        for other in hypr_monitors():
+            other_name = str(other.get("name") or "")
+            if not other_name or other_name == name:
+                continue
+            other_w = int(other.get("width") or 0)
+            other_h = int(other.get("height") or 0)
+            other_rate = float(other.get("refreshRate") or 60.0)
+            other_scale = other.get("scale") or 1
+            other_pos = f"{int(other.get('x') or 0)}x{int(other.get('y') or 0)}"
+            if other_name not in state:
+                state[other_name] = {
+                    "gameId": game["id"],
+                    "output": other_name,
+                    "mode": f"{other_w}x{other_h}@{other_rate:.2f}",
+                    "position": other_pos,
+                    "scale": other_scale,
+                }
+            logical_w = max(1, int(round(other_w / float(other_scale or 1))))
+            logical_h = max(1, int(round(other_h / float(other_scale or 1))))
+            offset_x -= logical_w
+            offset_y -= logical_h
+            apply_hypr_monitor(other_name, f"{other_w}x{other_h}@{other_rate:.2f}", f"{offset_x}x{offset_y}", other_scale)
+            offset_x -= 100
+            offset_y -= 100
+
+    save_monitor_state(state)
     return name
 
 
@@ -2213,6 +2295,9 @@ def cmd_play(body: dict) -> int:
     problem = apply_matrix_settings(game)
     if problem:
         return fail(problem)
+    if "resolution" in game and game.get("config", {}).get("type") != "matrix-ini":
+        apply_ini_resolution(game)
+    ensure_mouse_warp(game)
     prefix = steam_root() / "steamapps" / "compatdata" / game["id"]
     prefix.mkdir(parents=True, exist_ok=True)
     LOG_DIR.mkdir(parents=True, exist_ok=True)
@@ -2320,6 +2405,8 @@ def cmd_pause(body: dict) -> int:
         names.append(game.get("name"))
         log_event("pause", f"Paused {game.get('name')}", game["id"])
     save_library(library)
+    if names:
+        restore_fullscreen_monitors(force=True)
     return ok({"message": "Paused " + ", ".join(names) if names else "Already paused", "paused": True, "games": names})
 
 
@@ -2355,6 +2442,8 @@ def cmd_resume(body: dict) -> int:
     library = load_library()
     games = [game for game in targets(library, body) if is_running(game)]
     names = resume_games(library, games)
+    if games and games[0].get("fullscreen"):
+        prepare_fullscreen_monitor(games[0], resolve_monitor(games[0].get("monitor")))
     if body.get("focus", True) and games:
         focus_game(games[0])
     return ok({"message": "Resumed " + ", ".join(names) if names else "Nothing was paused", "paused": False, "games": names})
