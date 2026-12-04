@@ -1516,6 +1516,7 @@ def install_worker(slug: str, file_name: str) -> None:
             exe = run_setup(exe, game_id)
             if exe is None:
                 raise store.InstallError("The installer closed without installing a game .exe")
+            apply_crack_files(target, exe)
         if exe is None:
             raise store.InstallError("Could not find the game's .exe in the download")
         library = load_library()
@@ -1550,6 +1551,23 @@ def install_worker(slug: str, file_name: str) -> None:
         job.set(state="error", message=f"Install failed: {exc}", speed=0)
         log_event("install", f"{title}: install failed: {exc}", level="error")
         notify(title, str(exc), urgent=True, tag="INSTALL FAILED", glyph="\uf071")
+
+
+def apply_crack_files(target: Path, exe: Path) -> None:
+    """Copy Crack/NoCD files shipped with an ISO into the installed game folder."""
+    for folder in target.rglob("*"):
+        if folder.is_dir() and folder.name.lower() == "crack":
+            for src in folder.rglob("*"):
+                if not src.is_file():
+                    continue
+                rel = src.relative_to(folder)
+                dst = exe.parent / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, dst)
+                try:
+                    os.chmod(dst, dst.stat().st_mode | 0o200)
+                except OSError:
+                    pass
 
 
 def run_setup(setup: Path, game_id: str) -> Path | None:
