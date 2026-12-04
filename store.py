@@ -57,10 +57,14 @@ REDIST_NAMES = (
 )
 SKIP_EXE = re.compile(
     r"(setup|install|unins|uninst|config|dxsetup|dxwebsetup|vcredist|dotnet|redist|crash|report|"
-    r"update|patch|regist|autorun|keygen|ereg|directx|physx|benchmark|editor|server|unwise|^net$|^msxml)",
+    r"update|patch|regist|autorun|keygen|ereg|directx|physx|benchmark|editor|server|unwise|"
+    r"^net$|^msxml|openal|gamespy|punkbuster|securom)",
     re.I,
 )
-SKIP_DIRS = {"redist", "_commonredist", "commonredist", "directx", "support", "dotnet", "vcredist", "prereq", "prereqs"}
+SKIP_DIRS = {
+    "redist", "_commonredist", "commonredist", "directx", "support",
+    "dotnet", "vcredist", "prereq", "prereqs", "tools", "extras", "manual", "goodies",
+}
 ACTIVE_JOB_STATES = ("queued", "resolving", "downloading", "installing", "setup", "fixing")
 
 
@@ -678,8 +682,10 @@ def find_exe(folder: Path, steps: list[str]) -> tuple[str, Path | None]:
     exes = [path for path in folder.rglob("*") if path.suffix.lower() == ".exe" and path.is_file()]
     wanted = named_exes(steps)
     for name in wanted:
+        if SKIP_EXE.search(Path(name).stem):
+            continue
         for path in exes:
-            if path.name.lower() == name and not re.search(r"setup|install", name):
+            if path.name.lower() == name and not in_skip_dir(path):
                 return "game", path
 
     def in_skip_dir(path: Path) -> bool:
@@ -705,7 +711,7 @@ def find_exe(folder: Path, steps: list[str]) -> tuple[str, Path | None]:
         if not in_skip_dir(path) and not SKIP_EXE.search(path.stem) and path.stat().st_size > 150_000
     ]
     if games:
-        games.sort(key=lambda path: (len(path.relative_to(folder).parts) > 3, -path.stat().st_size))
+        games.sort(key=lambda path: ("launcher" in path.stem.lower(), len(path.relative_to(folder).parts) > 3, -path.stat().st_size))
         return "game", games[0]
     if setups:
         setups.sort(key=lambda path: (len(path.relative_to(folder).parts), path.name.lower() != "setup.exe"))

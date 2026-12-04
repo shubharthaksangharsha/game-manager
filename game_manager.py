@@ -1578,9 +1578,10 @@ def run_setup(setup: Path, game_id: str) -> Path | None:
             if parts & store.SKIP_DIRS:
                 continue
             if stat.st_mtime >= started - 5 and stat.st_size > 150_000 and not store.SKIP_EXE.search(path.stem):
-                found.append((stat.st_size, path))
-    found.sort(reverse=True)
-    return found[0][1] if found else None
+                is_launcher = "launcher" in path.stem.lower()
+                found.append((not is_launcher, stat.st_size, path))
+    found.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    return found[0][2] if found else None
 
 
 def run_doctor(game_id: str, fix: bool) -> dict:
