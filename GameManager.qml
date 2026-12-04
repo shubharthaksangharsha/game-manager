@@ -1216,11 +1216,13 @@ Item {
       var g = games.get(i)
       if (root.matches(g.gameName)) visibleIds.push(g.gameId)
     }
-    if (!visibleIds.length) return
+    if (!visibleIds.length) return false
     var idx = visibleIds.indexOf(root.selectedId)
+    if (idx >= 0 && ((delta < 0 && idx === 0) || (delta > 0 && idx === visibleIds.length - 1))) return false
     var next = idx < 0 ? 0 : Math.max(0, Math.min(visibleIds.length - 1, idx + delta))
     root.selectedId = visibleIds[next]
     root.fillDetails(true)
+    return true
   }
 
   function stepLibraryTab(delta) {
@@ -1728,7 +1730,11 @@ Item {
             return
           }
           if (root.view === "library") {
-            if (event.key === Qt.Key_Up) { root.stepLibrary(-1); event.accepted = true; return }
+            if (event.key === Qt.Key_Up) {
+              if (!root.stepLibrary(-1)) root.focusZone = "nav"
+              event.accepted = true
+              return
+            }
             if (event.key === Qt.Key_Down) { root.stepLibrary(1); event.accepted = true; return }
             if (event.key === Qt.Key_Left) { root.stepLibraryTab(-1); event.accepted = true; return }
             if (event.key === Qt.Key_Right) { root.stepLibraryTab(1); event.accepted = true; return }
@@ -1745,6 +1751,11 @@ Item {
             }
             if (storeItems.count > 0) {
               var cols = Math.max(1, storeGrid.columns)
+              if (event.key === Qt.Key_Up && root.storeIndex < cols) {
+                root.focusZone = "nav"
+                event.accepted = true
+                return
+              }
               var next = root.storeIndex
               if (event.key === Qt.Key_Right) next = Math.min(storeItems.count - 1, root.storeIndex + 1)
               else if (event.key === Qt.Key_Left) next = Math.max(0, root.storeIndex - 1)
@@ -1760,6 +1771,10 @@ Item {
                 event.accepted = true
                 return
               }
+            } else if (event.key === Qt.Key_Up) {
+              root.focusZone = "nav"
+              event.accepted = true
+              return
             }
           }
           if (root.view === "home") {
@@ -1772,11 +1787,15 @@ Item {
               event.accepted = true
               return
             }
-            if (event.key === Qt.Key_Up && root.homeRow > 0) {
-              root.homeRow--
-              if (root.homeRow === 1 && games.count === 0) root.homeRow = 0
-              root.homeCol = 0
-              homeView.contentY = root.homeRow === 0 ? 0 : Math.min(Math.max(0, homeView.contentHeight - homeView.height), Style.space(340))
+            if (event.key === Qt.Key_Up) {
+              if (root.homeRow === 0) {
+                root.focusZone = "nav"
+              } else {
+                root.homeRow--
+                if (root.homeRow === 1 && games.count === 0) root.homeRow = 0
+                root.homeCol = 0
+                homeView.contentY = root.homeRow === 0 ? 0 : Math.min(Math.max(0, homeView.contentHeight - homeView.height), Style.space(340))
+              }
               event.accepted = true
               return
             }
@@ -1793,9 +1812,19 @@ Item {
               return
             }
           }
-          if (root.view === "downloads" && jobsModel.count > 0) {
-            if (event.key === Qt.Key_Down) { root.downloadIndex = Math.min(jobsModel.count - 1, root.downloadIndex + 1); event.accepted = true; return }
-            if (event.key === Qt.Key_Up) { root.downloadIndex = Math.max(0, root.downloadIndex - 1); event.accepted = true; return }
+          if (root.view === "downloads") {
+            if (event.key === Qt.Key_Down && jobsModel.count > 0) { root.downloadIndex = Math.min(jobsModel.count - 1, root.downloadIndex + 1); event.accepted = true; return }
+            if (event.key === Qt.Key_Up) {
+              if (root.downloadIndex <= 0 || jobsModel.count === 0) root.focusZone = "nav"
+              else root.downloadIndex = Math.max(0, root.downloadIndex - 1)
+              event.accepted = true
+              return
+            }
+          }
+          if (root.view === "settings" && event.key === Qt.Key_Up && prefsView.contentY <= 2) {
+            root.focusZone = "nav"
+            event.accepted = true
+            return
           }
           var flick = root.view === "home" ? homeView : (root.view === "settings" ? prefsView : null)
           var step = 0
@@ -1945,6 +1974,8 @@ Item {
               Layout.preferredHeight: Style.space(36)
               radius: height / 2
               color: root.view === "settings" ? root.steamBlue : (gearMouse.containsMouse ? root.steamHover : "transparent")
+              border.width: root.focusZone === "nav" && root.view === "settings" ? 2 : 0
+              border.color: root.steamText
               Text {
                 anchors.centerIn: parent
                 text: "\uf013"
@@ -2411,8 +2442,8 @@ Item {
                     if (text !== "") { text = ""; root.filterText = "" }
                     else keyCatcher.forceActiveFocus()
                   }
-                  onDownPressed: { keyCatcher.forceActiveFocus(); root.stepLibrary(1) }
-                  onUpPressed: { keyCatcher.forceActiveFocus(); root.stepLibrary(-1) }
+                  onDownPressed: { keyCatcher.forceActiveFocus(); root.focusZone = "content"; root.stepLibrary(1) }
+                  onUpPressed: { keyCatcher.forceActiveFocus(); root.focusZone = "nav" }
                   onAccepted: { keyCatcher.forceActiveFocus(); root.activateFocused() }
                   onTabPressed: function(backwards) { keyCatcher.forceActiveFocus(); root.cycleFocus(backwards) }
                 }
@@ -3721,12 +3752,9 @@ Item {
                     wrapMode: Text.WordWrap
                     text: {
                       var sync = root.storeSync || {}
-                      var sem = root.storeSemanticInfo || {}
                       if (sync.phase === "list") return "Reading the catalog " + (sync.done || 0) + "/" + (sync.total || "?")
                       if (sync.phase === "details") return "Reading sizes " + (sync.done || 0) + "/" + (sync.total || "?")
                       if (sync.phase === "error") return "The last refresh failed"
-                      if (sem.phase === "indexing") return "Indexing AI search " + (sem.done || 0) + "/" + (sem.total || "?")
-                      if (sem.indexed > 0) return "AI semantic search ready (" + sem.indexed + ")"
                       return "Highly compressed editions"
                     }
                     color: root.steamMuted
@@ -3786,22 +3814,12 @@ Item {
                   }
                 }
                 Item { Layout.fillWidth: true }
-                SelectPill {
-                  caption: "\uf0eb  AI Search"
-                  active: root.storeSemantic
-                  visible: root.storeSemanticInfo.available !== false
-                  onClicked: {
-                    root.storeSemantic = !root.storeSemantic
-                    root.storeIndex = 0
-                    root.refreshStore(false)
-                  }
-                }
                 Field {
                   id: storeSearch
                   Layout.fillWidth: true
                   Layout.maximumWidth: Style.space(380)
                   glyph: "\uf002"
-                  placeholder: "Search " + (root.storeCatalogSize > 0 ? root.storeCatalogSize.toLocaleString(Qt.locale(), "f", 0) + " games (or describe)" : "the store")
+                  placeholder: "Search " + (root.storeCatalogSize > 0 ? root.storeCatalogSize.toLocaleString(Qt.locale(), "f", 0) + " games" : "the store")
                   onEdited: {
                     root.storeQuery = text
                     searchDelay.restart()
@@ -3812,10 +3830,16 @@ Item {
                   }
                   onDownPressed: {
                     keyCatcher.forceActiveFocus()
+                    root.focusZone = "content"
                     if (storeItems.count > 0 && root.storeIndex < 0) root.storeIndex = 0
+                  }
+                  onUpPressed: {
+                    keyCatcher.forceActiveFocus()
+                    root.focusZone = "nav"
                   }
                   onAccepted: {
                     keyCatcher.forceActiveFocus()
+                    root.focusZone = "content"
                     if (storeItems.count > 0 && root.storeIndex < 0) root.storeIndex = 0
                     root.refreshStore(false)
                   }
