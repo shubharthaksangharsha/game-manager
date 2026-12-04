@@ -3861,7 +3861,7 @@ Item {
                     art: parent.cover
                     selected: root.storeSelected === parent.slug || (root.view === "store" && root.focusZone === "content" && root.storeIndex === parent.index)
                     subtitle: [parent.year, parent.purchase ? "Still sold" : parent.size].filter(function(part) { return part !== "" }).join("  ·  ")
-                    badge: parent.installed !== "" ? "INSTALLED" : ((parent.job === "downloading" || parent.job === "installing") ? Math.round(parent.progress * 100) + "%" : (parent.semanticScore > 0 ? "AI MATCH" : ""))
+                    badge: parent.installed !== "" ? "INSTALLED" : (parent.job === "downloading" || parent.job === "installing" ? Math.round(parent.progress * 100) + "%" : "")
                     progress: parent.job === "downloading" || parent.job === "installing" ? parent.progress : -1
                     onClicked: {
                       root.storeIndex = parent.index
