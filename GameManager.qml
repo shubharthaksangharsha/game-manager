@@ -644,6 +644,7 @@ Item {
   property string loadErr: ""
   property var resolutions: ["1024x768"]
   property var gpus: []
+  property var monitors: []
   property var setup: ({})
   property bool protonReady: false
   property string gamesDir: ""
@@ -687,9 +688,14 @@ Item {
   property bool pausedByUs: false
   property string pausedNames: ""
   property string toastGlyph: ""
+  property string toastTag: ""
   property string toastTitle: ""
   property string toastText: ""
+  property string toastCover: ""
+  property bool toastUrgent: false
   property real toastReveal: 0
+  property var toastQueue: []
+  property var seenJobToasts: ({})
   property string logKind: "launch"
   property bool logErrors: false
   property var logLines: []
@@ -750,15 +756,42 @@ Item {
     }
   }
 
-  function showToast(glyph, title, text) {
-    root.toastGlyph = glyph
-    root.toastTitle = title
-    root.toastText = text
+  function showToast(glyph, title, text, tag, cover, urgent) {
+    if (root.settings.notifications === false) return
+    var item = {
+      glyph: glyph || "\uf11b",
+      tag: String(tag || "").toUpperCase(),
+      title: String(title || "Game Manager"),
+      text: String(text || ""),
+      cover: String(cover || ""),
+      urgent: !!urgent
+    }
+    if (root.toastReveal > 0 || toastAnim.running) {
+      root.toastQueue.push(item)
+      return
+    }
+    root.displayToast(item)
+  }
+
+  function displayToast(item) {
+    root.toastGlyph = item.glyph
+    root.toastTag = item.tag
+    root.toastTitle = item.title
+    root.toastText = item.text
+    root.toastCover = item.cover
+    root.toastUrgent = item.urgent
     toastAnim.stop()
     toastAnim.to = 1
-    toastAnim.duration = 260
+    toastAnim.duration = 280
+    toastAnim.easing.type = Easing.OutBack
     toastAnim.start()
     toastTimer.restart()
+  }
+
+  function toast(payloadJson) {
+    var payload = {}
+    try { payload = JSON.parse(payloadJson || "{}") } catch (e) { payload = {} }
+    root.showToast(payload.glyph, payload.title, payload.text, payload.tag, payload.cover, payload.urgent)
   }
 
   function setSetting(key, value) {
@@ -1017,6 +1050,7 @@ Item {
     root.resolutions = data.resolutions || root.resolutions
     root.protonReady = !!data.protonReady
     root.gpus = data.gpus || []
+    root.monitors = data.monitors || []
     root.setup = data.setup || {}
     root.gamesDir = data.gamesDir || ""
     if (data.settings && !settingsProc.running) root.settings = data.settings
@@ -1175,6 +1209,41 @@ Item {
     return id
   }
 
+  function monitorChoices() {
+    var list = [{ id: "kogan", name: "Kogan (default)" }, { id: "focused", name: "Focused screen" }]
+    for (var i = 0; i < root.monitors.length; i++) {
+      list.push(root.monitors[i])
+    }
+    return list
+  }
+
+  function monitorName(id) {
+    var val = String(id || "kogan")
+    if (val === "kogan" || val === "default" || val === "") {
+      for (var k = 0; k < root.monitors.length; k++) {
+        if (root.monitors[k].kogan) return root.monitors[k].name
+      }
+      return "Kogan"
+    }
+    if (val === "focused" || val === "auto") return "Focused screen"
+    for (var i = 0; i < root.monitors.length; i++) {
+      if (root.monitors[i].id === val) return root.monitors[i].name
+    }
+    return val
+  }
+
+  function nextMonitor() {
+    var game = root.current()
+    var list = root.monitorChoices()
+    if (!game || list.length < 2) return
+    var cur = String(game.monitor || "kogan")
+    var index = 0
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].id === cur) index = i
+    }
+    root.update({ monitor: list[(index + 1) % list.length].id })
+  }
+
   function openResMenu(item) {
     var point = item.mapToItem(window, 0, item.height + Style.space(6))
     root.resMenuX = point.x
@@ -1207,6 +1276,7 @@ Item {
     acts.push("fullscreen")
     acts.push("res")
     if (root.gpus.length > 0) acts.push("gpu")
+    acts.push("screen")
     acts.push("doctor")
     return acts
   }
@@ -1398,6 +1468,7 @@ Item {
         else if (libAct === "fullscreen") root.update({ fullscreen: !cur.fullscreen })
         else if (libAct === "res") root.resMenuOpen ? root.resMenuOpen = false : root.openResMenu(resChip)
         else if (libAct === "gpu") root.nextGpu()
+        else if (libAct === "screen") root.nextMonitor()
         else if (libAct === "doctor") root.run("doctor", { id: root.selectedId, fix: true })
         return
       }
@@ -1529,16 +1600,64 @@ Item {
   }
 
   NumberAnimation { id: revealAnim; target: root; property: "reveal" }
-  NumberAnimation { id: toastAnim; target: root; property: "toastReveal" }
+  NumberAnimation {
+    id: toastAnim
+    target: root
+    property: "toastReveal"
+    onStopped: {
+      if (root.toastReveal <= 0 && root.toastQueue.length > 0) {
+        var nextToast = root.toastQueue.shift()
+        root.displayToast(nextToast)
+      }
+    }
+  }
 
   Timer {
     id: toastTimer
-    interval: 2200
+    interval: 3600
     onTriggered: {
       toastAnim.stop()
       toastAnim.to = 0
-      toastAnim.duration = 220
+      toastAnim.duration = 240
+      toastAnim.easing.type = Easing.InCubic
       toastAnim.start()
+    }
+  }
+
+  Timer {
+    id: bgStatusTimer
+    interval: 5000
+    repeat: true
+    running: root.settings.notifications !== false
+    onTriggered: {
+      if (!bgStatusProc.running) bgStatusProc.running = true
+    }
+  }
+
+  Process {
+    id: bgStatusProc
+    command: ["python3", root.py, "api", "status", "{}"]
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        var data = {}
+        try { data = JSON.parse(text || "{}") } catch (e) { return }
+        var recent = data.recentJobs || []
+        for (var i = 0; i < recent.length; i++) {
+          var job = recent[i]
+          var key = job.slug + ":" + job.state
+          if (root.seenJobToasts[key]) continue
+          root.seenJobToasts[key] = true
+          if (job.state === "done") {
+            root.showToast("\uf00c", job.title, job.message || "Ready to play", "READY TO PLAY", job.cover || "", false)
+            root.refresh()
+            root.refreshStore(false, true)
+          } else if (job.state === "error") {
+            root.showToast("\uf071", job.title, job.message || "Install failed", "INSTALL FAILED", job.cover || "", true)
+            root.refreshStore(false, true)
+          }
+        }
+      }
     }
   }
 
@@ -1558,7 +1677,7 @@ Item {
         }
         root.pausedByUs = true
         root.pausedNames = names.join(", ")
-        root.showToast("\uf04c", "Game paused", root.pausedNames)
+        root.showToast("\uf04c", root.pausedNames, "Paused while Game Manager is open", "GAME PAUSED")
         root.refresh()
       }
     }
@@ -1573,7 +1692,7 @@ Item {
         var data = {}
         try { data = JSON.parse(text || "{}") } catch (e) { return }
         var names = data.games || []
-        if (names.length) root.showToast("\uf04b", "Resumed", names.join(", "))
+        if (names.length) root.showToast("\uf04b", names.join(", "), "Returning to game", "RESUMED")
         root.pausedNames = ""
       }
     }
@@ -2915,6 +3034,13 @@ Item {
                   onClicked: root.nextGpu()
                 }
                 Chip {
+                  glyph: "\uf26c"
+                  caption: root.current() ? root.monitorName(root.current().monitor) : "Kogan"
+                  hint: "\uf021"
+                  focused: root.view === "library" && root.focusZone === "actions" && root.libraryActionId() === "screen"
+                  onClicked: root.nextMonitor()
+                }
+                Chip {
                   glyph: "\uf0f1"
                   caption: root.busy && root.pending === "doctor" ? "Checking…" : "Check & fix"
                   focused: root.view === "library" && root.focusZone === "actions" && root.libraryActionId() === "doctor"
@@ -3141,7 +3267,7 @@ Item {
                               if (game.year) rows.push(["Released", game.year])
                               if (game.genres) rows.push(["Genre", game.genres])
                               rows.push(["Played", game.playtime > 0 ? root.hours(game.playtime) : "Not yet"])
-                              rows.push(["Display", (game.fullscreen ? "Fullscreen" : "Windowed") + " · " + game.resolution])
+                              rows.push(["Display", (game.fullscreen ? "Fullscreen" : "Windowed") + " · " + game.resolution + " · " + root.monitorName(game.monitor)])
                               rows.push(["Files", root.missingCount() === 0 ? "All present" : root.missingCount() + " missing"])
                               if (game.editionLabel) rows.push(["Edition", game.editionLabel])
                               rows.push(["Folder", game.installDir.replace(/^\/home\/[^/]+/, "~")])
@@ -3273,6 +3399,22 @@ Item {
                           caption: root.gpus[index].name
                           active: !!root.current() && root.current().gpu === root.gpus[index].id
                           onClicked: root.update({ gpu: root.gpus[index].id, dllOverrides: dllField.text })
+                        }
+                      }
+                    }
+                    SectionTitle { text: "Screen" }
+                    GridLayout {
+                      width: parent.width
+                      columns: 2
+                      columnSpacing: Style.space(6)
+                      rowSpacing: Style.space(6)
+                      Repeater {
+                        model: root.monitorChoices()
+                        Tag {
+                          required property var modelData
+                          caption: modelData.name
+                          active: !!root.current() && String(root.current().monitor || "kogan") === modelData.id
+                          onClicked: root.update({ monitor: modelData.id, dllOverrides: dllField.text })
                         }
                       }
                     }
@@ -3663,6 +3805,23 @@ Item {
                         caption: modelData.name
                         active: root.settings.defaultGpu === modelData.id
                         onClicked: root.setSetting("defaultGpu", modelData.id)
+                      }
+                    }
+                  }
+                }
+                SettingRow {
+                  title: "Default screen"
+                  description: "Which display games open on by default."
+                  Flow {
+                    width: Style.space(420)
+                    spacing: Style.space(8)
+                    Repeater {
+                      model: root.monitorChoices()
+                      delegate: SelectPill {
+                        required property var modelData
+                        caption: modelData.name
+                        active: (root.settings.defaultMonitor || "kogan") === modelData.id
+                        onClicked: root.setSetting("defaultMonitor", modelData.id)
                       }
                     }
                   }
@@ -4681,8 +4840,8 @@ Item {
     id: toastPanel
     visible: root.toastReveal > 0
     anchors.top: true
-    implicitWidth: Style.space(460)
-    implicitHeight: Style.space(110)
+    implicitWidth: Style.space(520)
+    implicitHeight: Style.space(128)
     color: "transparent"
     WlrLayershell.namespace: "game-manager-toast"
     WlrLayershell.layer: WlrLayer.Overlay
@@ -4693,26 +4852,36 @@ Item {
     Rectangle {
       id: toastCard
       anchors.horizontalCenter: parent.horizontalCenter
-      y: Style.space(16) - (1 - root.toastReveal) * Style.space(40)
-      opacity: root.toastReveal
-      width: Math.min(parent.width - Style.space(20), toastRow.implicitWidth + Style.space(40))
-      height: Style.space(68)
+      y: Style.space(22) - (1 - root.toastReveal) * Style.space(46)
+      opacity: Math.max(0, Math.min(1, root.toastReveal))
+      scale: 0.92 + 0.08 * root.toastReveal
+      width: Math.min(parent.width - Style.space(20), Math.max(Style.space(320), toastRow.implicitWidth + Style.space(40)))
+      height: Style.space(76)
       radius: height / 2
-      color: root.steamBg
-      border.width: 1
-      border.color: root.steamBlue
+      color: Util.alpha(root.steamBg, 0.96)
+      border.width: 2
+      border.color: root.toastUrgent ? root.steamUrgent : root.steamBlue
       Row {
         id: toastRow
         anchors.verticalCenter: parent.verticalCenter
         x: Style.space(14)
         spacing: Style.space(14)
         Rectangle {
-          width: Style.space(42)
+          width: Style.space(48)
           height: width
           radius: width / 2
-          color: root.steamBlue
+          color: root.toastUrgent ? root.steamUrgent : root.steamBlue
+          clip: true
           anchors.verticalCenter: parent.verticalCenter
+          Image {
+            anchors.fill: parent
+            visible: root.toastCover !== ""
+            source: root.toastCover !== "" ? root.img(root.toastCover) : ""
+            fillMode: Image.PreserveAspectCrop
+            asynchronous: true
+          }
           Text {
+            visible: root.toastCover === ""
             anchors.centerIn: parent
             text: root.toastGlyph
             color: root.steamOnAccent
@@ -4724,19 +4893,31 @@ Item {
           anchors.verticalCenter: parent.verticalCenter
           spacing: 2
           Text {
+            visible: root.toastTag !== ""
+            text: root.toastTag
+            color: root.toastUrgent ? root.steamUrgent : root.steamBlue
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+            font.bold: true
+            font.letterSpacing: 1.4
+          }
+          Text {
             text: root.toastTitle
             color: root.steamText
             font.family: root.fontFamily
             font.pixelSize: Style.font.subtitle
             font.bold: true
+            elide: Text.ElideRight
+            width: Math.min(implicitWidth, Style.space(380))
           }
           Text {
+            visible: root.toastText !== ""
             text: root.toastText
             color: root.steamMuted
             font.family: root.fontFamily
             font.pixelSize: Style.font.bodySmall
             elide: Text.ElideRight
-            width: Math.min(implicitWidth, Style.space(340))
+            width: Math.min(implicitWidth, Style.space(380))
           }
         }
       }

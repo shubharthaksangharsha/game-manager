@@ -39,6 +39,7 @@ DEFAULT_SETTINGS = {
     "defaultFullscreen": True,
     "defaultResolution": "1024x768",
     "defaultGpu": "auto",
+    "defaultMonitor": "kogan",
     "proton": "auto",
 }
 ERROR_LINE = re.compile(r"err|fail|crash|exception|missing|not found|unhandled|warn|closed after", re.I)
@@ -573,8 +574,46 @@ def read_activity(game_id: str = "", limit: int = 200) -> list[dict]:
     return rows
 
 
-def notify(title: str, body: str, urgent: bool = False) -> None:
-    if not settings().get("notifications") or not shutil.which("notify-send"):
+def shell_toast(tag: str, title: str, text: str, glyph: str = "\uf11b", cover: str = "", urgent: bool = False) -> bool:
+    omarchy_shell = shutil.which("omarchy-shell")
+    if not omarchy_shell:
+        return False
+    payload = json.dumps(
+        {
+            "tag": tag,
+            "title": title,
+            "text": text,
+            "glyph": glyph,
+            "cover": cover,
+            "urgent": urgent,
+        }
+    )
+    try:
+        res = subprocess.run(
+            [omarchy_shell, "-q", "shell", "call", "game.manager", "toast", payload],
+            check=False,
+            timeout=2,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        return res.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def notify(
+    title: str,
+    body: str,
+    urgent: bool = False,
+    tag: str = "",
+    glyph: str = "\uf11b",
+    cover: str = "",
+) -> None:
+    if not settings().get("notifications"):
+        return
+    if shell_toast(tag or ("ALERT" if urgent else "GAME MANAGER"), title, body, glyph=glyph, cover=cover, urgent=urgent):
+        return
+    if not shutil.which("notify-send"):
         return
     command = ["notify-send", "-a", "Game Manager", "-i", str(Path(__file__).resolve().parent / "docs" / "icon.svg")]
     if urgent:
@@ -869,6 +908,7 @@ def public_game(game: dict) -> dict:
         "resolution": game.get("resolution") or "1024x768",
         "resolutions": RESOLUTIONS,
         "gpu": resolve_gpu(game.get("gpu")),
+        "monitor": str(game.get("monitor") or settings().get("defaultMonitor") or "kogan"),
         "wined3d": bool(game.get("wined3d")),
         "cover": str(cover_path(game["id"])) if cover_path(game["id"]).is_file() else "",
         "dllOverrides": game.get("dllOverrides") or "",
@@ -918,6 +958,7 @@ def cmd_get() -> int:
             "protonReady": proton is not None,
             "resolutions": RESOLUTIONS,
             "gpus": available_gpus(),
+            "monitors": available_monitors(),
             "games": games,
             "setup": setup_status(),
             "gamesDir": str(GAMES_DIR),
@@ -997,6 +1038,7 @@ def fresh_game(name: str, exe: Path, game_id: str) -> dict:
         "fullscreen": bool(prefs["defaultFullscreen"]),
         "resolution": prefs["defaultResolution"],
         "gpu": resolve_gpu(None if prefs["defaultGpu"] == "auto" else prefs["defaultGpu"]),
+        "monitor": prefs.get("defaultMonitor") or "kogan",
         "dllOverrides": ",".join(overrides),
         "config": config,
         "files": files,
@@ -1069,6 +1111,12 @@ def cmd_update(body: dict) -> int:
         if gpu not in choices:
             return fail("That GPU is not on this machine")
         game["gpu"] = gpu
+    if "monitor" in body:
+        mon = str(body["monitor"]).strip() or "kogan"
+        valid = {"kogan", "focused", "default"} | {item["id"] for item in available_monitors()}
+        if mon not in valid:
+            return fail(f"Unknown screen: {mon}")
+        game["monitor"] = mon
     if "dllOverrides" in body:
         game["dllOverrides"] = str(body["dllOverrides"]).strip()
     if "wined3d" in body:
@@ -1387,6 +1435,13 @@ def cmd_install(body: dict) -> int:
         cover=entry.get("cover") or "",
     )
     self_command("--install", slug, chosen["name"])
+    notify(
+        entry["title"],
+        f"Downloading ({chosen['size']})",
+        tag="DOWNLOAD STARTED",
+        glyph="\uf019",
+        cover=entry.get("cover") or "",
+    )
     return ok({"message": f"Downloading {entry['title']} ({chosen['size']})"})
 
 
@@ -1480,15 +1535,21 @@ def install_worker(slug: str, file_name: str) -> None:
             note += " Added " + ", ".join(report["fixed"]) + "."
         job.set(state="done", message=note, progress=1, finished=time.time())
         log_event("install", note, game_id)
-        notify("Ready to play", note)
+        notify(
+            title,
+            note,
+            tag="READY TO PLAY",
+            glyph="\uf00c",
+            cover=str(cover_path(game_id)) if cover_path(game_id).is_file() else (detail.get("cover") or entry.get("cover") or ""),
+        )
     except store.InstallError as exc:
         job.set(state="error", message=str(exc), speed=0)
         log_event("install", f"{title}: {exc}", level="error")
-        notify("Install failed", f"{title}: {exc}", urgent=True)
+        notify(title, str(exc), urgent=True, tag="INSTALL FAILED", glyph="\uf071")
     except Exception as exc:  # noqa: BLE001 - the job file is the only place the UI can see this
         job.set(state="error", message=f"Install failed: {exc}", speed=0)
         log_event("install", f"{title}: install failed: {exc}", level="error")
-        notify("Install failed", f"{title}: {exc}", urgent=True)
+        notify(title, str(exc), urgent=True, tag="INSTALL FAILED", glyph="\uf071")
 
 
 def run_setup(setup: Path, game_id: str) -> Path | None:
@@ -1638,12 +1699,72 @@ def hypr_monitors() -> list[dict]:
         return []
 
 
-def focused_monitor() -> dict | None:
-    monitors = hypr_monitors()
+def is_kogan_monitor(monitor: dict) -> bool:
+    blob = " ".join(
+        str(monitor.get(k) or "") for k in ("name", "make", "model", "description")
+    ).lower()
+    return "kogan" in blob
+
+
+def monitor_label(monitor: dict) -> str:
+    name = str(monitor.get("name") or "")
+    if is_kogan_monitor(monitor):
+        return f"Kogan ({name})"
+    if name.startswith("eDP"):
+        return f"Laptop ({name})"
+    make = str(monitor.get("make") or "").strip().split(" ")[0]
+    return f"{make} ({name})" if make else name
+
+
+def available_monitors() -> list[dict]:
+    items = []
+    for mon in hypr_monitors():
+        name = str(mon.get("name") or "")
+        if not name:
+            continue
+        items.append(
+            {
+                "id": name,
+                "name": monitor_label(mon),
+                "description": str(mon.get("description") or ""),
+                "kogan": is_kogan_monitor(mon),
+            }
+        )
+    return items
+
+
+def focused_monitor(monitors: list[dict] | None = None) -> dict | None:
+    monitors = hypr_monitors() if monitors is None else monitors
     for monitor in monitors:
         if monitor.get("focused"):
             return monitor
     return monitors[0] if monitors else None
+
+
+def kogan_monitor(monitors: list[dict] | None = None) -> dict | None:
+    monitors = hypr_monitors() if monitors is None else monitors
+    for monitor in monitors:
+        if is_kogan_monitor(monitor):
+            return monitor
+    for monitor in monitors:
+        if not str(monitor.get("name") or "").startswith("eDP"):
+            return monitor
+    return None
+
+
+def resolve_monitor(choice: str | None = None) -> dict | None:
+    monitors = hypr_monitors()
+    if not monitors:
+        return None
+    picked = str(choice or "").strip()
+    if not picked or picked == "default":
+        picked = str(settings().get("defaultMonitor") or "kogan")
+    if picked == "kogan":
+        return kogan_monitor(monitors) or focused_monitor(monitors)
+    if picked in ("focused", "auto"):
+        return focused_monitor(monitors)
+    exact = next((mon for mon in monitors if mon.get("name") == picked), None)
+    return exact or kogan_monitor(monitors) or focused_monitor(monitors)
 
 
 def load_monitor_state() -> dict:
@@ -1674,18 +1795,32 @@ def parse_mode(text: str) -> tuple[int, int, float] | None:
 
 
 def pick_monitor_mode(monitor: dict, target_w: int, target_h: int) -> str | None:
-    """Choose the best exact-resolution mode supported by the monitor."""
+    """Choose the best mode supported by the monitor (exact first, then tightest containing mode)."""
     current_rate = float(monitor.get("refreshRate") or 60.0)
-    matches: list[float] = []
+    cur_w = int(monitor.get("width") or 0)
+    cur_h = int(monitor.get("height") or 0)
+    exact: list[float] = []
+    fitting: list[tuple[int, int, float]] = []
     for raw in monitor.get("availableModes") or []:
         parsed = parse_mode(raw)
-        if parsed and parsed[0] == target_w and parsed[1] == target_h:
-            matches.append(parsed[2])
-    if not matches:
-        return None
-    under_cap = [rate for rate in matches if rate <= current_rate + 0.05]
-    chosen = max(under_cap) if under_cap else min(matches, key=lambda rate: abs(rate - current_rate))
-    return f"{target_w}x{target_h}@{chosen:.2f}"
+        if not parsed:
+            continue
+        mw, mh, rate = parsed
+        if mw == target_w and mh == target_h:
+            exact.append(rate)
+        elif mw >= target_w and mh >= target_h and (mw * mh) < (cur_w * cur_h):
+            fitting.append((mw, mh, rate))
+    if exact:
+        under_cap = [rate for rate in exact if rate <= current_rate + 0.05]
+        chosen = max(under_cap) if under_cap else min(exact, key=lambda rate: abs(rate - current_rate))
+        return f"{target_w}x{target_h}@{chosen:.2f}"
+    if fitting:
+        best_w, best_h, _ = min(fitting, key=lambda item: (item[0] * item[1], abs(item[2] - current_rate)))
+        rates = [item[2] for item in fitting if item[0] == best_w and item[1] == best_h]
+        under_cap = [rate for rate in rates if rate <= current_rate + 0.05]
+        chosen = max(under_cap) if under_cap else min(rates, key=lambda rate: abs(rate - current_rate))
+        return f"{best_w}x{best_h}@{chosen:.2f}"
+    return None
 
 
 def format_scale(scale: object) -> str:
@@ -1828,28 +1963,37 @@ def cover_window(game: dict, monitor_name: str = "") -> None:
             monitor = monitors[0]
         target = f"address:{address}"
         is_gamescope = "gamescope" in str((client or {}).get("class") or "").lower()
+        want_fullscreen = bool(game.get("fullscreen"))
         target_mon_id = (monitor or {}).get("id")
-        needs_place = (
-            (not is_gamescope and not client.get("floating"))
-            or (target_mon_id is not None and client.get("monitor") != target_mon_id)
-            or client.get("fullscreen") != 2
-        )
-        if needs_place:
-            if not is_gamescope and not client.get("floating"):
-                hypr_dispatch(f'hl.dsp.window.float({{ window = "{target}", action = "set" }})')
-            if monitor and monitor.get("name") and (target_mon_id is None or client.get("monitor") != target_mon_id):
-                hypr_dispatch(f'hl.dsp.window.move({{ window = "{target}", monitor = "{monitor["name"]}" }})')
-            hypr_dispatch(f'hl.dsp.focus({{ window = "{target}" }})')
-            client_mode = 2 if is_gamescope else 0
-            hypr_dispatch(
-                'hl.dsp.window.fullscreen_state({ window = "'
-                + target
-                + f'", internal = 2, client = {client_mode}, action = "set", layout_aware = false }})'
+        needs_move = target_mon_id is not None and client.get("monitor") != target_mon_id
+        if want_fullscreen:
+            needs_place = (
+                (not is_gamescope and not client.get("floating"))
+                or needs_move
+                or client.get("fullscreen") != 2
             )
+            if needs_place:
+                if not is_gamescope and not client.get("floating"):
+                    hypr_dispatch(f'hl.dsp.window.float({{ window = "{target}", action = "set" }})')
+                if monitor and monitor.get("name") and needs_move:
+                    hypr_dispatch(f'hl.dsp.window.move({{ window = "{target}", monitor = "{monitor["name"]}" }})')
+                hypr_dispatch(f'hl.dsp.focus({{ window = "{target}" }})')
+                client_mode = 2 if is_gamescope else 0
+                hypr_dispatch(
+                    'hl.dsp.window.fullscreen_state({ window = "'
+                    + target
+                    + f'", internal = 2, client = {client_mode}, action = "set", layout_aware = false }})'
+                )
+        elif needs_move and monitor and monitor.get("name"):
+            hypr_dispatch(f'hl.dsp.window.move({{ window = "{target}", monitor = "{monitor["name"]}" }})')
+            hypr_dispatch(f'hl.dsp.focus({{ window = "{target}" }})')
         if not announced:
-            name = monitor.get("name") if monitor else "the focused monitor"
-            cover_note(game, f"Fullscreen is scaling the game over {name}.")
+            name = monitor_label(monitor) if monitor else "the focused monitor"
+            kind = "Fullscreen is scaling" if want_fullscreen else "Placed"
+            cover_note(game, f"{kind} the game on {name}.")
             announced = True
+            if not want_fullscreen:
+                return
     if not announced:
         cover_note(game, "Fullscreen could not find the game window.")
 
@@ -1879,7 +2023,16 @@ def watch_game(game_id: str) -> None:
         game["playtime"] = int(game.get("playtime") or 0) + played
         game["pausedAt"] = 0
         save_library(library)
+        duration_text = f"Played {played // 60} min {played % 60} s"
         log_event("session", f"Played {game.get('name')} for {played // 60} min {played % 60} s", game_id)
+        if played >= 5:
+            notify(
+                str(game.get("name") or game_id),
+                duration_text,
+                tag="SESSION ENDED",
+                glyph="\uf017",
+                cover=str(cover_path(game_id)) if cover_path(game_id).is_file() else "",
+            )
         return
     report = run_doctor(game_id, fix=bool(settings(library)["autoFix"]))
     if report.get("fixed"):
@@ -1889,7 +2042,14 @@ def watch_game(game_id: str) -> None:
         text = f"The game closed after {int(elapsed)}s. {reason}"
     cover_note(game, text)
     log_event("crash", text, game_id, "error")
-    notify(f"{game.get('name')} closed", text, urgent=True)
+    notify(
+        f"{game.get('name')} closed",
+        text,
+        urgent=True,
+        tag="FIXED & READY" if report.get("fixed") else "GAME CLOSED",
+        glyph="\uf0ad" if report.get("fixed") else "\uf071",
+        cover=str(cover_path(game_id)) if cover_path(game_id).is_file() else "",
+    )
 
 
 def start_cover(game: dict, monitor_name: str = "") -> None:
@@ -1981,7 +2141,7 @@ def cmd_play(body: dict) -> int:
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     launch_log = LOG_DIR / f"{game['id']}.launch.log"
     handle = launch_log.open("ab", buffering=0)
-    monitor = focused_monitor()
+    monitor = resolve_monitor(game.get("monitor"))
     monitor_name = prepare_fullscreen_monitor(game, monitor) if game.get("fullscreen") else str((monitor or {}).get("name") or "")
     command = launch_command(game, proton, exe, monitor)
     handle.write(f"\n--- launch {time.strftime('%Y-%m-%d %H:%M:%S')} ---\n".encode())
@@ -1998,7 +2158,7 @@ def cmd_play(body: dict) -> int:
     except OSError as exc:
         restore_fullscreen_monitors(game["id"])
         return fail(f"Could not start Proton: {exc}")
-    if game.get("fullscreen"):
+    if game.get("fullscreen") or monitor_name:
         start_cover(game, monitor_name)
     self_command("--watch", game["id"])
     game["lastPlayed"] = time.time()
@@ -2006,8 +2166,16 @@ def cmd_play(body: dict) -> int:
     game["pausedAt"] = 0
     save_library(library)
     mode = "fullscreen" if game.get("fullscreen") else "a window"
-    log_event("launch", f"Started {game.get('name')} in {mode} at {game.get('resolution')} on {resolve_gpu(game.get('gpu'))} with {proton.parent.name}", game["id"])
-    return ok({"message": f"Starting {game.get('name')} in {mode} at {game.get('resolution')}", "running": True})
+    mon_desc = monitor_label(monitor) if monitor else "focused screen"
+    log_event("launch", f"Started {game.get('name')} in {mode} at {game.get('resolution')} on {mon_desc} / {resolve_gpu(game.get('gpu'))} with {proton.parent.name}", game["id"])
+    notify(
+        str(game.get("name") or game["id"]),
+        f"{'Fullscreen' if game.get('fullscreen') else 'Windowed'} · {game.get('resolution')} · {mon_desc}",
+        tag="NOW PLAYING",
+        glyph="\uf04b",
+        cover=str(cover_path(game["id"])) if cover_path(game["id"]).is_file() else "",
+    )
+    return ok({"message": f"Starting {game.get('name')} in {mode} at {game.get('resolution')} on {mon_desc}", "running": True})
 
 
 def cmd_stop(body: dict) -> int:
@@ -2160,11 +2328,19 @@ def cmd_status(body: dict) -> int:
         if paused and game.get("pausedAt"):
             session -= time.time() - float(game["pausedAt"])
         running.append({"id": game["id"], "name": game.get("name"), "paused": paused, "pids": pids, "session": max(0, int(session))})
+    now = time.time()
+    all_jobs = store.load_jobs()
+    recent_jobs = [
+        public_job(job)
+        for job in all_jobs
+        if job.get("state") in ("done", "error") and (now - float(job.get("updated") or 0)) < 60
+    ]
     return ok(
         {
             "running": running,
             "protonReady": proton_path() is not None,
-            "jobs": [public_job(job) for job in store.load_jobs() if job.get("state") in store.ACTIVE_JOB_STATES],
+            "jobs": [public_job(job) for job in all_jobs if job.get("state") in store.ACTIVE_JOB_STATES],
+            "recentJobs": recent_jobs,
         }
     )
 
@@ -2184,6 +2360,10 @@ def cmd_settings(body: dict) -> int:
             return fail("Pick one of: " + ", ".join(RESOLUTIONS))
         if key == "defaultGpu" and value != "auto" and value not in [gpu["id"] for gpu in available_gpus()]:
             return fail("That GPU is not in this machine")
+        if key == "defaultMonitor":
+            valid = {"kogan", "focused"} | {mon["id"] for mon in available_monitors()}
+            if value not in valid:
+                return fail(f"Unknown screen: {value}")
         if key == "proton" and value != "auto" and value not in [version["name"] for version in proton_versions()]:
             return fail("That Proton version is not installed")
         current[key] = value
@@ -2198,6 +2378,7 @@ def cmd_settings(body: dict) -> int:
             "options": {
                 "resolutions": RESOLUTIONS,
                 "gpus": [{"id": "auto", "name": "Automatic"}] + available_gpus(),
+                "monitors": [{"id": "kogan", "name": "Kogan (default)"}, {"id": "focused", "name": "Focused screen"}] + available_monitors(),
                 "proton": ["auto"] + [version["name"] for version in proton_versions()],
             },
         }
@@ -2428,7 +2609,7 @@ def main(argv: list[str]) -> int:
         return 0
     if argv and argv[0] == "--cover" and len(argv) > 1:
         game = find_game(load_library(), argv[1])
-        if game is not None and game.get("fullscreen"):
+        if game is not None:
             cover_window(game, argv[2] if len(argv) > 2 else "")
         return 0
     if len(argv) < 2 or argv[0] != "api" or argv[1] not in COMMANDS:
