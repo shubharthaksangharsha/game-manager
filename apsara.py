@@ -583,25 +583,17 @@ class _SimpleWS:
             pass
 
 
-def _ensure_echo_cancel() -> tuple[str | None, str | None]:
-    """Ensure PipeWire/PulseAudio WebRTC echo-cancellation is loaded so webcam mics don't echo."""
+def _pick_mic_source() -> str | None:
+    """Prefer the Logitech webcam mic if connected; avoid module-echo-cancel compression."""
     try:
         out = subprocess.check_output(["pactl", "list", "short", "sources"], text=True, timeout=3)
-        if "echo-cancel-source" not in out:
-            subprocess.run(
-                ["pactl", "load-module", "module-echo-cancel", "aec_method=webrtc"],
-                check=False,
-                timeout=3,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-            out = subprocess.check_output(["pactl", "list", "short", "sources"], text=True, timeout=3)
-        sinks = subprocess.check_output(["pactl", "list", "short", "sinks"], text=True, timeout=3)
-        src = "echo-cancel-source" if "echo-cancel-source" in out else None
-        snk = "echo-cancel-sink" if "echo-cancel-sink" in sinks else None
-        return src, snk
+        for line in out.splitlines():
+            parts = line.split("\t")
+            if len(parts) >= 2 and "logitech" in parts[1].lower() and ".monitor" not in parts[1].lower():
+                return parts[1].strip()
     except (OSError, subprocess.SubprocessError):
-        return None, None
+        pass
+    return None
 
 
 def _capture_screen_b64() -> str | None:
@@ -762,18 +754,16 @@ def run_voice_session(reasoning_model: str = DEFAULT_MODEL, voice_model: str = L
     }
     ws.send_text(json.dumps(setup_msg))
 
-    aec_src, aec_snk = _ensure_echo_cancel()
+    mic_src = _pick_mic_source()
     mute_flag = CONFIG_DIR / "apsara_voice.muted"
     mute_flag.unlink(missing_ok=True)
     stop_flag = threading.Event()
     speaking_until = 0.0
 
-    rec_cmd = ["parecord", "--raw", "--rate=16000", "--channels=1", "--format=s16le"]
-    if aec_src:
-        rec_cmd += ["--device", aec_src]
-    play_cmd = ["paplay", "--raw", "--rate=24000", "--channels=1", "--format=s16le"]
-    if aec_snk:
-        play_cmd += ["--device", aec_snk]
+    rec_cmd = ["parecord", "--raw", "--rate=16000", "--channels=1", "--format=s16le", "--latency-msec=40"]
+    if mic_src:
+        rec_cmd += ["--device", mic_src]
+    play_cmd = ["paplay", "--raw", "--rate=24000", "--channels=1", "--format=s16le", "--latency-msec=40"]
 
     rec = subprocess.Popen(rec_cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     play = subprocess.Popen(play_cmd, stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)

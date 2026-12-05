@@ -742,6 +742,20 @@ def _stream_download(
                 free = shutil.disk_usage(destination.parent).free
                 if total and free < (total - have) + total * 2:
                     raise InstallError(f"Not enough disk space. The game needs about {human_size(total * 3)} free.")
+
+                # Fast pipelined multi-connection Range download for non-encrypted large files
+                accepts_ranges = "bytes" in (response.headers.get("Accept-Ranges") or "").lower() or response.status == 206
+                if decrypt_factory is None and accepts_ranges and total and (total - have) > 8 * 1024 * 1024:
+                    response.close()
+                    _parallel_range_download(url, partial, have, total, job)
+                    if partial.stat().st_size >= total:
+                        partial.replace(destination)
+                        if job is not None:
+                            job.set(received=destination.stat().st_size, total=destination.stat().st_size, speed=0)
+                        return
+                    last_error = InstallError("The download was cut short.")
+                    continue
+
                 decrypt = decrypt_factory(info, have) if decrypt_factory else None
                 received = have
                 speed = 0.0
@@ -775,6 +789,44 @@ def _stream_download(
             last_error = exc
             time.sleep(3)
     raise InstallError(f"Download failed: {last_error}")
+
+
+def _parallel_range_download(url: str, partial: Path, start_offset: int, total: int, job: Job | None) -> None:
+    """Download in pipelined 2 MB chunks across 8 parallel HTTP Range workers for max speed."""
+    chunk_size = 2 * 1024 * 1024
+    ranges = []
+    pos = start_offset
+    while pos < total:
+        end = min(total - 1, pos + chunk_size - 1)
+        ranges.append((pos, end))
+        pos = end + 1
+
+    def fetch_chunk(bounds: tuple[int, int]) -> bytes:
+        s, e = bounds
+        for _ in range(3):
+            try:
+                req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Range": f"bytes={s}-{e}"})
+                with urllib.request.urlopen(req, timeout=45) as resp:
+                    return resp.read()
+            except (OSError, urllib.error.URLError, TimeoutError):
+                time.sleep(1)
+        raise InstallError(f"Chunk {s}-{e} failed")
+
+    received = start_offset
+    speed = 0.0
+    mark_time, mark_bytes = time.time(), received
+    with partial.open("ab" if start_offset else "wb") as handle:
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            for data in pool.map(fetch_chunk, ranges):
+                handle.write(data)
+                received += len(data)
+                now = time.time()
+                if now - mark_time >= 0.7:
+                    current = (received - mark_bytes) / (now - mark_time)
+                    speed = current if speed == 0 else speed * 0.6 + current * 0.4
+                    mark_time, mark_bytes = now, received
+                    if job is not None:
+                        job.set(state="downloading", received=received, total=total, speed=speed)
 
 
 def download(resolve, destination: Path, job: Job | None, expected: int = 0) -> None:
