@@ -2388,7 +2388,8 @@ def cmd_play(body: dict) -> int:
     if game.get("fullscreen") or monitor_name:
         start_cover(game, monitor_name)
     self_command("--watch", game["id"])
-    play_sound("play")
+    if not body.get("quiet"):
+        play_sound("play")
     game["lastPlayed"] = time.time()
     game["pausedFor"] = 0
     game["pausedAt"] = 0

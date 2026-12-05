@@ -621,6 +621,7 @@ Item {
   property bool opened: false
 
   readonly property string py: Quickshell.env("HOME") + "/.config/omarchy/plugins/game.manager/game_manager.py"
+  readonly property string soundDir: Quickshell.env("HOME") + "/.config/omarchy/plugins/game.manager/sounds"
   readonly property color steamText: Color.menu.text
   readonly property color steamMuted: Util.alpha(Color.menu.text, 0.62)
   readonly property color steamBlue: Color.accent
@@ -707,25 +708,34 @@ Item {
     return false
   }
 
+  function playLocalSound(event, force) {
+    if (!force) {
+      if (root.settings.soundEnabled === false) return
+      var key = "sound" + event.charAt(0).toUpperCase() + event.slice(1)
+      if (root.settings[key] === false) return
+    }
+    var rawVol = root.settings.soundVolume !== undefined ? Number(root.settings.soundVolume) : 80
+    var vol = Math.max(0, Math.min(100, isNaN(rawVol) ? 80 : Math.round(rawVol)))
+    if (vol <= 0 && !force) return
+    if (force && vol <= 0) vol = 80
+    var pack = root.settings.soundPack === "chime" ? "chime/" : ""
+    var path = root.soundDir + "/" + pack + event + ".wav"
+    Quickshell.execDetached(["pw-play", "--volume", (vol / 100).toFixed(2), path])
+  }
+
   function testSound(event) {
-    soundProc.running = false
-    soundProc.command = ["python3", root.py, "api", "sound", JSON.stringify({ event: event, force: true })]
-    soundProc.running = true
+    root.playLocalSound(event, true)
   }
 
   function playUiSound(event) {
-    soundProc.running = false
-    soundProc.command = ["python3", root.py, "api", "sound", JSON.stringify({ event: event, force: false })]
-    soundProc.running = true
+    root.playLocalSound(event, false)
   }
 
   function playNavSound() {
     var now = Date.now()
     if (now - root.lastNavSoundAt < 45) return
     root.lastNavSoundAt = now
-    navSoundProc.running = false
-    navSoundProc.command = ["python3", root.py, "api", "sound", JSON.stringify({ event: "nav", force: false })]
-    navSoundProc.running = true
+    root.playLocalSound("nav", false)
   }
   property string toastGlyph: ""
   property string toastTag: ""
@@ -1233,7 +1243,8 @@ Item {
 
   function play(id) {
     root.selectedId = id
-    root.run("play", { id: id })
+    root.playLocalSound("play", false)
+    root.run("play", { id: id, quiet: true })
   }
 
   function nextGpu() {
