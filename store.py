@@ -642,10 +642,17 @@ def pixeldrain_id(url: str) -> str:
 
 def pixeldrain_info(url: str) -> dict:
     fid = pixeldrain_id(url)
-    try:
-        info, _ = fetch_json(f"https://pixeldrain.com/api/file/{fid}/info")
-    except (OSError, urllib.error.URLError, ValueError, TimeoutError) as exc:
-        raise InstallError(f"Pixeldrain check failed: {exc}")
+    last_exc: Exception | None = None
+    info = None
+    for _ in range(3):
+        try:
+            info, _ = fetch_json(f"https://pixeldrain.com/api/file/{fid}/info")
+            break
+        except (OSError, urllib.error.URLError, ValueError, TimeoutError) as exc:
+            last_exc = exc
+            time.sleep(1.5)
+    if info is None:
+        raise InstallError(f"Pixeldrain check failed: {last_exc}")
     if not isinstance(info, dict) or not info.get("can_download", True):
         msg = info.get("availability_message") if isinstance(info, dict) else ""
         raise InstallError(msg or "Pixeldrain file is unavailable.")
@@ -747,12 +754,16 @@ def _stream_download(
                 accepts_ranges = "bytes" in (response.headers.get("Accept-Ranges") or "").lower() or response.status == 206
                 if decrypt_factory is None and accepts_ranges and total and (total - have) > 8 * 1024 * 1024:
                     response.close()
-                    _parallel_range_download(url, partial, have, total, job)
-                    if partial.stat().st_size >= total:
-                        partial.replace(destination)
-                        if job is not None:
-                            job.set(received=destination.stat().st_size, total=destination.stat().st_size, speed=0)
-                        return
+                    try:
+                        _parallel_range_download(url, partial, have, total, job)
+                        if partial.stat().st_size >= total:
+                            partial.replace(destination)
+                            if job is not None:
+                                job.set(received=destination.stat().st_size, total=destination.stat().st_size, speed=0)
+                            return
+                    except InstallError:
+                        # Fall back to single-stream download if host throttles parallel Range requests
+                        pass
                     last_error = InstallError("The download was cut short.")
                     continue
 
@@ -792,7 +803,7 @@ def _stream_download(
 
 
 def _parallel_range_download(url: str, partial: Path, start_offset: int, total: int, job: Job | None) -> None:
-    """Download in pipelined 2 MB chunks across 8 parallel HTTP Range workers for max speed."""
+    """Download in pipelined 2 MB chunks across 3 parallel HTTP Range workers."""
     chunk_size = 2 * 1024 * 1024
     ranges = []
     pos = start_offset
@@ -803,20 +814,20 @@ def _parallel_range_download(url: str, partial: Path, start_offset: int, total: 
 
     def fetch_chunk(bounds: tuple[int, int]) -> bytes:
         s, e = bounds
-        for _ in range(3):
+        for _ in range(4):
             try:
                 req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Range": f"bytes={s}-{e}"})
                 with urllib.request.urlopen(req, timeout=45) as resp:
                     return resp.read()
             except (OSError, urllib.error.URLError, TimeoutError):
-                time.sleep(1)
+                time.sleep(1.5)
         raise InstallError(f"Chunk {s}-{e} failed")
 
     received = start_offset
     speed = 0.0
     mark_time, mark_bytes = time.time(), received
     with partial.open("ab" if start_offset else "wb") as handle:
-        with ThreadPoolExecutor(max_workers=8) as pool:
+        with ThreadPoolExecutor(max_workers=3) as pool:
             for data in pool.map(fetch_chunk, ranges):
                 handle.write(data)
                 received += len(data)
