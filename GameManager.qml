@@ -3808,10 +3808,10 @@ Item {
                 }
                 SettingRow {
                   title: "Sound style"
-                  description: "Voice uses Gemini 3.8 Flash TTS cues; Chime uses subtle synthesized tones."
+                  description: "Xbox 360 uses authentic console UI sound effects; Chime uses synthesized tones."
                   Row {
                     spacing: Style.space(8)
-                    SelectPill { caption: "Voice (TTS)"; active: (root.settings.soundPack || "voice") === "voice"; onClicked: root.setSetting("soundPack", "voice") }
+                    SelectPill { caption: "Xbox 360"; active: (root.settings.soundPack || "xbox") !== "chime"; onClicked: root.setSetting("soundPack", "xbox") }
                     SelectPill { caption: "Chime"; active: root.settings.soundPack === "chime"; onClicked: root.setSetting("soundPack", "chime") }
                   }
                 }

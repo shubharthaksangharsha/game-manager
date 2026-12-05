@@ -37,7 +37,7 @@ DEFAULT_SETTINGS = {
     "deleteArchives": True,
     "notifications": True,
     "soundEnabled": True,
-    "soundPack": "voice",
+    "soundPack": "xbox",
     "soundVolume": 80,
     "soundPlay": True,
     "soundPause": True,
@@ -2599,8 +2599,8 @@ def cmd_settings(body: dict) -> int:
                 return fail(f"Unknown screen: {value}")
         if key == "proton" and value != "auto" and value not in [version["name"] for version in proton_versions()]:
             return fail("That Proton version is not installed")
-        if key == "soundPack" and value not in ("voice", "chime"):
-            return fail("soundPack must be voice or chime")
+        if key == "soundPack" and value not in ("xbox", "chime"):
+            return fail("soundPack must be xbox or chime")
         if key == "soundVolume":
             if isinstance(value, bool) or not isinstance(value, (int, float)):
                 return fail("soundVolume must be a number from 0 to 100")
