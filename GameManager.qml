@@ -697,12 +697,14 @@ Item {
   }
 
   function testSound(event) {
-    soundProc.command = root.api("sound", { event: event, force: true })
+    soundProc.running = false
+    soundProc.command = ["python3", root.py, "api", "sound", JSON.stringify({ event: event, force: true })]
     soundProc.running = true
   }
 
   function playUiSound(event) {
-    soundProc.command = root.api("sound", { event: event, force: false })
+    soundProc.running = false
+    soundProc.command = ["python3", root.py, "api", "sound", JSON.stringify({ event: event, force: false })]
     soundProc.running = true
   }
   property string toastGlyph: ""
