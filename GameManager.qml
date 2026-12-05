@@ -55,7 +55,10 @@ Item {
       hoverEnabled: true
       enabled: play.enabled
       cursorShape: Qt.PointingHandCursor
-      onClicked: play.clicked()
+      onClicked: {
+        root.playLocalSound("select", false)
+        play.clicked()
+      }
     }
   }
 
@@ -116,7 +119,10 @@ Item {
       hoverEnabled: true
       cursorShape: Qt.PointingHandCursor
       onEntered: root.playNavSound()
-      onClicked: nav.clicked()
+      onClicked: {
+        root.playLocalSound("tab", false)
+        nav.clicked()
+      }
     }
   }
 
@@ -173,7 +179,10 @@ Item {
       hoverEnabled: true
       cursorShape: Qt.PointingHandCursor
       onEntered: root.playNavSound()
-      onClicked: tab.clicked()
+      onClicked: {
+        root.playLocalSound("tab", false)
+        tab.clicked()
+      }
     }
   }
 
@@ -204,7 +213,10 @@ Item {
       anchors.fill: parent
       hoverEnabled: true
       cursorShape: Qt.PointingHandCursor
-      onClicked: tag.clicked()
+      onClicked: {
+        root.playLocalSound("select", false)
+        tag.clicked()
+      }
     }
   }
 
@@ -255,7 +267,10 @@ Item {
       anchors.fill: parent
       hoverEnabled: true
       cursorShape: Qt.PointingHandCursor
-      onClicked: chip.clicked()
+      onClicked: {
+        root.playLocalSound("select", false)
+        chip.clicked()
+      }
     }
   }
 
@@ -285,7 +300,10 @@ Item {
       anchors.fill: parent
       hoverEnabled: true
       cursorShape: Qt.PointingHandCursor
-      onClicked: pill.clicked()
+      onClicked: {
+        root.playLocalSound("select", false)
+        pill.clicked()
+      }
     }
   }
 
@@ -312,7 +330,10 @@ Item {
     MouseArea {
       anchors.fill: parent
       cursorShape: Qt.PointingHandCursor
-      onClicked: sw.toggled()
+      onClicked: {
+        root.playLocalSound(sw.checked ? "toggle_off" : "toggle_on", false)
+        sw.toggled()
+      }
     }
   }
 
@@ -711,14 +732,16 @@ Item {
   function playLocalSound(event, force) {
     if (!force) {
       if (root.settings.soundEnabled === false) return
-      var key = "sound" + event.charAt(0).toUpperCase() + event.slice(1)
-      if (root.settings[key] === false) return
+      var triggerEvents = { select: 1, tab: 1, toggle_on: 1, toggle_off: 1 }
+      var key = triggerEvents[event] ? "soundTrigger" : ("sound" + event.charAt(0).toUpperCase() + event.slice(1))
+      if (event !== "toast" && root.settings[key] === false) return
     }
     var rawVol = root.settings.soundVolume !== undefined ? Number(root.settings.soundVolume) : 80
     var vol = Math.max(0, Math.min(100, isNaN(rawVol) ? 80 : Math.round(rawVol)))
     if (vol <= 0 && !force) return
     if (force && vol <= 0) vol = 80
-    var pack = root.settings.soundPack === "chime" ? "chime/" : ""
+    var chimeEvents = { play: 1, pause: 1, resume: 1, quit: 1, open: 1, close: 1, nav: 1 }
+    var pack = (root.settings.soundPack === "chime" && chimeEvents[event]) ? "chime/" : ""
     var path = root.soundDir + "/" + pack + event + ".wav"
     Quickshell.execDetached(["pw-play", "--volume", (vol / 100).toFixed(2), path])
   }
@@ -839,6 +862,7 @@ Item {
     toastAnim.easing.type = Easing.OutBack
     toastAnim.start()
     toastTimer.restart()
+    root.playLocalSound("toast", false)
   }
 
   function toast(payloadJson) {
@@ -3854,10 +3878,10 @@ Item {
                 }
                 SettingRow {
                   title: "Sound style"
-                  description: "Xbox 360 uses authentic console UI sound effects; Chime uses synthesized tones."
+                  description: "Steam uses the official Steam Deck / Big Picture UI sound system; Chime uses synthesized tones."
                   Row {
                     spacing: Style.space(8)
-                    SelectPill { caption: "Xbox 360"; active: (root.settings.soundPack || "xbox") !== "chime"; onClicked: root.setSetting("soundPack", "xbox") }
+                    SelectPill { caption: "Steam"; active: (root.settings.soundPack || "steam") !== "chime"; onClicked: root.setSetting("soundPack", "steam") }
                     SelectPill { caption: "Chime"; active: root.settings.soundPack === "chime"; onClicked: root.setSetting("soundPack", "chime") }
                   }
                 }
@@ -3938,6 +3962,15 @@ Item {
                     spacing: Style.space(10)
                     Chip { caption: "Test"; glyph: "\uf061"; onClicked: root.testSound("nav") }
                     Switch { checked: root.settings.soundNav !== false; onToggled: root.setSetting("soundNav", !checked) }
+                  }
+                }
+                SettingRow {
+                  title: "On Triggers / Tabs / Toggles"
+                  description: "Play Steam activation, tab transition, and switch sounds on clicks."
+                  Row {
+                    spacing: Style.space(10)
+                    Chip { caption: "Test"; glyph: "\uf00c"; onClicked: root.testSound("select") }
+                    Switch { checked: root.settings.soundTrigger !== false; onToggled: root.setSetting("soundTrigger", !checked) }
                   }
                 }
               }
