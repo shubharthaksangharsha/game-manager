@@ -648,18 +648,45 @@ Item {
   component ApsaraRobot: Item {
     id: robo
     property real scaleFactor: 1.0
-    property string state: "idle" // idle | listening | thinking | speaking
+    property string state: "idle" // idle | connecting | listening | thinking | speaking
     property bool waving: false
-    implicitWidth: 44 * scaleFactor
-    implicitHeight: 54 * scaleFactor
+    property string bubbleText: ""
+    property bool animateFloat: true
+    implicitWidth: 66 * scaleFactor
+    implicitHeight: 76 * scaleFactor
 
-    property color accentColor: state === "listening" ? root.steamGreen : (state === "thinking" ? root.steamWarn : root.steamBlue)
-    property color shellColor: root.steamCard
-    property color visorColor: "#111A24"
+    property color accentColor: state === "speaking" ? "#F59E0B" : (state === "listening" ? "#10B981" : (state === "thinking" ? "#38BDF8" : root.steamBlue))
+    property color inkColor: "#0F172A"
+    property color cardLight: "#FFFFFF"
+    property color shadeLight: "#E2E8F0"
     property bool blink: false
+    property real morphScaleX: 1.0
+    property real morphScaleY: 1.0
+    property real floatY: 0
+
+    onStateChanged: morphAnim.restart()
+
+    SequentialAnimation {
+      id: morphAnim
+      ParallelAnimation {
+        NumberAnimation { target: robo; property: "morphScaleX"; to: 0.90; duration: 95; easing.type: Easing.OutQuad }
+        NumberAnimation { target: robo; property: "morphScaleY"; to: 1.12; duration: 95; easing.type: Easing.OutQuad }
+      }
+      ParallelAnimation {
+        NumberAnimation { target: robo; property: "morphScaleX"; to: 1.0; duration: 150; easing.type: Easing.OutBack }
+        NumberAnimation { target: robo; property: "morphScaleY"; to: 1.0; duration: 150; easing.type: Easing.OutBack }
+      }
+    }
+
+    SequentialAnimation on floatY {
+      loops: Animation.Infinite
+      running: robo.animateFloat
+      NumberAnimation { to: -4; duration: 1700; easing.type: Easing.InOutSine }
+      NumberAnimation { to: 0; duration: 1700; easing.type: Easing.InOutSine }
+    }
 
     Timer {
-      interval: 3400
+      interval: 4800
       repeat: true
       running: true
       onTriggered: {
@@ -669,121 +696,162 @@ Item {
     }
     Timer {
       id: blinkReset
-      interval: 130
+      interval: 120
       onTriggered: robo.blink = false
     }
 
+    // Retro speech bubble (like ~/mysecondwebsite)
+    Rectangle {
+      visible: robo.bubbleText !== ""
+      anchors.horizontalCenter: parent.horizontalCenter
+      y: -26 * robo.scaleFactor
+      width: bubbleLbl.implicitWidth + 14
+      height: 20
+      radius: 4
+      color: robo.cardLight
+      border.width: 2
+      border.color: robo.inkColor
+      z: 20
+      Text {
+        id: bubbleLbl
+        anchors.centerIn: parent
+        text: robo.bubbleText
+        color: robo.inkColor
+        font.family: root.fontFamily
+        font.pixelSize: 9
+        font.bold: true
+      }
+    }
+
     Item {
-      width: 44
-      height: 54
+      width: 66
+      height: 76
+      y: robo.floatY * robo.scaleFactor
       scale: robo.scaleFactor
       transformOrigin: Item.TopLeft
 
-      // Antenna stem + glowing tip
-      Rectangle {
-        x: 20; y: 2; width: 4; height: 7; radius: 2
-        color: robo.accentColor
-      }
-      Rectangle {
-        id: antennaTip
-        x: 18; y: 0; width: 8; height: 6; radius: 3
-        color: robo.accentColor
-        SequentialAnimation on opacity {
-          loops: Animation.Infinite
-          running: robo.state !== "idle"
-          NumberAnimation { to: 0.45; duration: 420 }
-          NumberAnimation { to: 1.0; duration: 420 }
+      Item {
+        anchors.fill: parent
+        transform: Scale {
+          origin.x: 33; origin.y: 38
+          xScale: robo.morphScaleX
+          yScale: robo.morphScaleY
         }
-      }
 
-      // Ears
-      Rectangle { x: 2; y: 15; width: 5; height: 10; radius: 2; color: robo.accentColor; opacity: 0.85 }
-      Rectangle { x: 37; y: 15; width: 5; height: 10; radius: 2; color: robo.accentColor; opacity: 0.85 }
+        // Antenna stem
+        Rectangle { x: 31; y: 2; width: 4; height: 12; color: robo.inkColor }
 
-      // Head
-      Rectangle {
-        x: 6; y: 9; width: 32; height: 22; radius: 6
-        color: robo.shellColor
-        border.width: 2
-        border.color: robo.accentColor
-
-        // Visor
+        // Antenna tip with glow
         Rectangle {
-          x: 4; y: 4; width: 24; height: 14; radius: 4
-          color: robo.visorColor
+          x: 28; y: 0; width: 10; height: 7; radius: 1
+          color: robo.accentColor
+          border.width: 1
+          border.color: robo.inkColor
+          SequentialAnimation on opacity {
+            loops: Animation.Infinite
+            running: robo.state !== "idle"
+            NumberAnimation { to: 0.45; duration: 420 }
+            NumberAnimation { to: 1.0; duration: 420 }
+          }
+        }
 
-          // Eyes
+        // Ears
+        Rectangle { x: 2; y: 24; width: 8; height: 17; color: robo.accentColor; border.width: 3; border.color: robo.inkColor }
+        Rectangle { x: 56; y: 24; width: 8; height: 17; color: robo.accentColor; border.width: 3; border.color: robo.inkColor }
+
+        // Light-mode Head (matching ~/mysecondwebsite)
+        Rectangle {
+          x: 8; y: 13; width: 50; height: 36; radius: 2
+          color: robo.cardLight
+          border.width: 4
+          border.color: robo.inkColor
+          z: 2
+
+          // Subtle inner bottom-right pixel shade
           Rectangle {
-            x: 5; y: robo.blink ? 5 : 3; width: 5; height: robo.blink ? 1.5 : 5; radius: 2
-            color: robo.accentColor
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            anchors.margins: 4
+            width: 42; height: 5
+            color: robo.shadeLight
+          }
+
+          // Eyes (version 2 crisp dark pixel squares)
+          Rectangle {
+            x: 9; y: robo.blink ? 12 : 9; width: 8; height: robo.blink ? 2 : 8
+            color: robo.inkColor
           }
           Rectangle {
-            x: 14; y: robo.blink ? 5 : 3; width: 5; height: robo.blink ? 1.5 : 5; radius: 2
-            color: robo.accentColor
+            x: 33; y: robo.blink ? 12 : 9; width: 8; height: robo.blink ? 2 : 8
+            color: robo.inkColor
           }
 
           // Animated 3-bar mouth
           Row {
             anchors.horizontalCenter: parent.horizontalCenter
-            y: 10
-            spacing: 2
+            y: 23
+            spacing: 3
             Repeater {
               model: 3
               delegate: Rectangle {
                 required property int index
-                width: 3
-                height: robo.state === "speaking" ? (index === 1 ? 3 : 2) : 2
-                radius: 1
+                width: 4
+                height: robo.state === "speaking" ? (index === 1 ? 6 : 4) : 3
                 color: robo.accentColor
-                opacity: robo.state === "idle" ? 0.65 : 1.0
                 SequentialAnimation on height {
                   loops: Animation.Infinite
                   running: robo.state === "speaking"
-                  NumberAnimation { to: index === 1 ? 4 : 3; duration: 110 + index * 35 }
-                  NumberAnimation { to: 1.5; duration: 110 + index * 35 }
+                  NumberAnimation { to: index === 1 ? 7 : 5; duration: 110 + index * 35 }
+                  NumberAnimation { to: 2; duration: 110 + index * 35 }
                 }
               }
             }
           }
         }
-      }
 
-      // Body
-      Rectangle {
-        x: 10; y: 32; width: 24; height: 18; radius: 5
-        color: robo.shellColor
-        border.width: 2
-        border.color: robo.accentColor
+        // Body
         Rectangle {
-          anchors.centerIn: parent
-          width: 12; height: 10; radius: 3
-          color: Util.alpha(robo.accentColor, 0.22)
-          border.width: 1
-          border.color: robo.accentColor
+          x: 15; y: 48; width: 36; height: 25; radius: 2
+          color: robo.accentColor
+          border.width: 4
+          border.color: robo.inkColor
+          z: 1
+          Rectangle {
+            x: 5; y: 5; width: 5; height: 5
+            color: robo.state === "speaking" ? "#F59E0B" : "#ECFDF5"
+            border.width: 1
+            border.color: robo.inkColor
+          }
           Text {
-            anchors.centerIn: parent
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            anchors.rightMargin: 5
+            anchors.bottomMargin: 3
             text: "A"
-            color: robo.accentColor
+            color: robo.inkColor
             font.family: root.fontFamily
-            font.pixelSize: 8
+            font.pixelSize: 11
             font.bold: true
           }
         }
-      }
 
-      // Arms
-      Rectangle {
-        x: 3; y: 34; width: 6; height: 13; radius: 3
-        color: robo.accentColor
-        opacity: 0.9
-      }
-      Rectangle {
-        x: 35; y: 34; width: 6; height: 13; radius: 3
-        color: robo.accentColor
-        opacity: 0.9
-        transformOrigin: Item.Top
-        rotation: robo.waving ? -35 : (robo.state === "thinking" ? -20 : 0)
-        Behavior on rotation { NumberAnimation { duration: 180 } }
+        // Arms (light mode)
+        Rectangle {
+          x: 8; y: 53; width: 9; height: 15
+          color: robo.cardLight
+          border.width: 3
+          border.color: robo.inkColor
+          rotation: 8
+        }
+        Rectangle {
+          x: 49; y: 53; width: 9; height: 15
+          color: robo.cardLight
+          border.width: 3
+          border.color: robo.inkColor
+          transformOrigin: Item.Top
+          rotation: robo.waving ? -40 : (robo.state === "thinking" ? -22 : -8)
+          Behavior on rotation { NumberAnimation { duration: 180; easing.type: Easing.OutBack } }
+        }
       }
     }
   }
@@ -2599,7 +2667,8 @@ Item {
                 anchors.centerIn: parent
                 spacing: Style.space(6)
                 ApsaraRobot {
-                  scaleFactor: 0.38
+                  scaleFactor: 0.30
+                  animateFloat: false
                   state: root.apsaraBusy ? "thinking" : (root.apsaraVoiceActive ? root.apsaraVoiceState : "idle")
                   anchors.verticalCenter: parent.verticalCenter
                 }
@@ -2621,6 +2690,11 @@ Item {
                 onClicked: {
                   root.playLocalSound("tab", false)
                   root.apsaraOpen = !root.apsaraOpen
+                  if (root.apsaraOpen && !root.apsaraVoiceActive) {
+                    root.toggleApsaraVoice()
+                  } else if (!root.apsaraOpen && root.apsaraVoiceActive) {
+                    root.toggleApsaraVoice()
+                  }
                 }
               }
             }
@@ -5391,6 +5465,10 @@ Item {
         color: root.steamNav
         border.width: 1
         border.color: root.steamLine
+        transform: Translate {
+          x: root.apsaraOpen ? 0 : apsaraDrawer.width
+          Behavior on x { NumberAnimation { duration: 260; easing.type: Easing.OutBack } }
+        }
 
         MouseArea { anchors.fill: parent; onClicked: {} }
 
@@ -5399,14 +5477,24 @@ Item {
           anchors.margins: Style.space(16)
           spacing: Style.space(12)
 
-          // Header with Apsara Robot + Voice Toggle
+          // Header with Light-Mode Apsara Robot + Voice Toggle
           RowLayout {
             Layout.fillWidth: true
             spacing: Style.space(12)
-            ApsaraRobot {
-              scaleFactor: 1.0
-              state: root.apsaraBusy ? "thinking" : (root.apsaraVoiceActive ? root.apsaraVoiceState : "idle")
-              waving: root.apsaraOpen && apsaraMessages.count === 0
+            Item {
+              width: 56; height: 64
+              ApsaraRobot {
+                anchors.centerIn: parent
+                scaleFactor: 0.80
+                state: root.apsaraBusy ? "thinking" : (root.apsaraVoiceActive ? root.apsaraVoiceState : "idle")
+                waving: root.apsaraOpen && apsaraMessages.count === 0
+                bubbleText: root.apsaraBusy ? "THINKING" : (root.apsaraVoiceActive ? root.apsaraVoiceState.toUpperCase() : "")
+              }
+              MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.toggleApsaraVoice()
+              }
             }
             ColumnLayout {
               Layout.fillWidth: true
@@ -5420,71 +5508,17 @@ Item {
               }
               Text {
                 text: root.apsaraBusy
-                  ? "Thinking with " + root.apsaraModel + "…"
-                  : (root.apsaraVoiceActive ? ("Live (" + root.apsaraVoiceModel + "): " + root.apsaraVoiceState) : "RAG + Game Tools · Ready")
+                  ? "Diagnosing & fixing…"
+                  : (root.apsaraVoiceActive ? ("Voice active · " + root.apsaraVoiceState) : "Click Apsara to talk or type below")
                 color: root.apsaraVoiceActive ? root.steamGreen : root.steamBlue
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
               }
             }
             Chip {
-              caption: root.apsaraVoiceActive ? "Stop Voice" : "Voice"
+              caption: root.apsaraVoiceActive ? "Mute" : "Talk"
               glyph: root.apsaraVoiceActive ? "\uf04d" : "\uf130"
               onClicked: root.toggleApsaraVoice()
-            }
-          }
-
-          // Under-the-hood Reasoning Model Switcher
-          ColumnLayout {
-            Layout.fillWidth: true
-            spacing: Style.space(6)
-            Text {
-              text: "REASONING MODEL"
-              color: root.steamMuted
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.caption
-              font.bold: true
-            }
-            Flow {
-              Layout.fillWidth: true
-              spacing: Style.space(6)
-              Repeater {
-                model: [
-                  { id: "gemini-4-hydrogen", label: "4 Hydrogen" },
-                  { id: "gemini-4-neon", label: "4 Neon" },
-                  { id: "gemini-3.8-flash", label: "3.8 Flash" },
-                  { id: "gemini-2.5-flash", label: "2.5 Flash" }
-                ]
-                delegate: SelectPill {
-                  required property var modelData
-                  caption: modelData.label
-                  active: root.apsaraModel === modelData.id
-                  onClicked: root.apsaraModel = modelData.id
-                }
-              }
-            }
-            Text {
-              text: "VOICE LIVE MODEL"
-              color: root.steamMuted
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.caption
-              font.bold: true
-            }
-            Flow {
-              Layout.fillWidth: true
-              spacing: Style.space(6)
-              Repeater {
-                model: [
-                  { id: "gemini-4-live", label: "Gemini 4 Live" },
-                  { id: "gemini-3.1-flash-live-preview", label: "3.1 Flash Live (Backup)" }
-                ]
-                delegate: SelectPill {
-                  required property var modelData
-                  caption: modelData.label
-                  active: root.apsaraVoiceModel === modelData.id
-                  onClicked: root.apsaraVoiceModel = modelData.id
-                }
-              }
             }
           }
 
@@ -5541,9 +5575,9 @@ Item {
                 }
               }
               Text {
-                visible: tools !== "" || model !== ""
+                visible: tools !== ""
                 Layout.alignment: role === "user" ? Qt.AlignRight : Qt.AlignLeft
-                text: (model ? model : "") + (tools ? " · tools: " + tools : "")
+                text: tools ? ("actions: " + tools) : ""
                 color: root.steamMuted
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption

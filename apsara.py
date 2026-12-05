@@ -662,11 +662,23 @@ def run_voice_session(reasoning_model: str = DEFAULT_MODEL, voice_model: str = L
     mic_thread.start()
 
     try:
+        greeted = False
         while not stop_flag.is_set():
             raw = ws.recv_message()
             if raw is None:
                 break
             msg = json.loads(raw)
+            if "setupComplete" in msg and not greeted:
+                greeted = True
+                ws.send_text(json.dumps({
+                    "clientContent": {
+                        "turns": [{
+                            "role": "user",
+                            "parts": [{"text": "Say hi briefly in 1 short sentence as Apsara, ready to help with their games."}]
+                        }],
+                        "turnComplete": True
+                    }
+                }))
             if "toolCall" in msg:
                 _write_voice_state(state="thinking")
                 fcalls = msg["toolCall"].get("functionCalls") or []
