@@ -779,7 +779,7 @@ Item {
     root.refreshStore()
     if (!root.featuredLoaded) root.loadFeatured()
     if (!wasOpen && root.settings.pauseOnOpen !== false && !pauseProc.running) pauseProc.running = true
-    if (!wasOpen && !root.hasRunningGame()) root.playUiSound("open")
+    if (!wasOpen) root.playUiSound("open")
   }
 
   function close() {
