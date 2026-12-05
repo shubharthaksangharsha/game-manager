@@ -33,6 +33,7 @@ SYNC_PATH = CONFIG_DIR / "store-sync.json"
 REDIST_DIR = CONFIG_DIR / "redist"
 
 SITE = "https://oldgamesdownload.com"
+APUNKAGAMES_SITE = "https://www.apunkagames.vip"
 # Every game in this catalog is a repacked, highly compressed edition. A second
 # source with full editions would add its own entry here.
 SOURCE = {"id": "classic", "name": "Classic PC", "edition": "compressed", "editionLabel": "Highly compressed"}
@@ -216,6 +217,15 @@ def sync_catalog() -> None:
         )
     write_json(CATALOG_PATH, {"synced": time.time(), "games": entries})
 
+    apunka_entries = sync_apunkagames(state)
+    if apunka_entries:
+        seen_slugs = {e["slug"] for e in entries}
+        for e in apunka_entries:
+            if e["slug"] not in seen_slugs:
+                entries.append(e)
+                seen_slugs.add(e["slug"])
+        write_json(CATALOG_PATH, {"synced": time.time(), "games": entries})
+
     todo = [entry for entry in entries if not detail_fresh(entry["slug"])]
     state.update(phase="details", done=len(entries) - len(todo), total=len(entries))
     write_json(SYNC_PATH, state)
@@ -254,11 +264,145 @@ def cached_detail(slug: str) -> dict | None:
     return None
 
 
+def _clean_apunka_title(raw_title: str) -> str:
+    title = html.unescape(raw_title or "").strip()
+    title = re.sub(r"\s*[\(\[]?(?:free download|pc game|highly compressed|full version|repack|\d+(?:\.\d+)?\s*(?:gb|mb))[\)\]]?", "", title, flags=re.I)
+    title = re.sub(r"\s*[-–|:]+\s*$", "", title)
+    return re.sub(r"\s+", " ", title).strip() or html.unescape(raw_title or "").strip()
+
+
+def _apunka_mirrors(content_html: str) -> dict[str, str]:
+    mirrors: dict[str, str] = {}
+    for url in re.findall(r'href=["\'](https?://[^"\']+)["\']', content_html or "", re.I):
+        low = url.lower()
+        if "pixeldrain.com/" in low and "pixeldrain" not in mirrors:
+            mirrors["pixeldrain"] = html.unescape(url)
+        elif "mediafire.com/" in low and "/folder/" not in low and "mediafire" not in mirrors:
+            mirrors["mediafire"] = html.unescape(url)
+        elif ("mega.nz/" in low or "mega.co.nz/" in low) and "/folder/" not in low and "#f!" not in low.lower() and "mega" not in mirrors:
+            mirrors["mega"] = html.unescape(url)
+    return mirrors
+
+
+def _parse_apunka_post(post: dict, cats: dict[int, str], verify_pixeldrain: bool = False) -> tuple[dict | None, dict | None]:
+    content = (post.get("content") or {}).get("rendered") or ""
+    mirrors = _apunka_mirrors(content)
+    if not mirrors:
+        return None, None
+    post_slug = str(post.get("slug") or "")
+    slug = f"apunkagames-{post_slug}"
+    title = _clean_apunka_title((post.get("title") or {}).get("rendered") or post_slug)
+    cover = str(post.get("jetpack_featured_media_url") or "")
+    imgs = [html.unescape(u) for u in re.findall(r'<img[^>]+src=["\'](https?://[^"\']+)["\']', content, re.I)]
+    if not cover and imgs:
+        cover = imgs[0]
+    genres = [cats[c] for c in (post.get("categories") or []) if c in cats]
+    plain = strip_tags(content)
+    about = plain[:600].strip()
+    size_match = re.search(r"\b(\d+(?:\.\d+)?\s*(?:GB|MB))\b", (post.get("title") or {}).get("rendered") or "" + " " + plain[:400], re.I)
+    size_str = size_match.group(1).upper() if size_match else ""
+    total_bytes = size_bytes(size_str)
+    primary_url = mirrors.get("pixeldrain") or mirrors.get("mediafire") or mirrors.get("mega") or ""
+    fname = f"{post_slug}.rar"
+    if verify_pixeldrain and mirrors.get("pixeldrain"):
+        try:
+            info = pixeldrain_info(mirrors["pixeldrain"])
+            if info.get("name"):
+                fname = info["name"]
+            if info.get("size"):
+                total_bytes = int(info["size"])
+                size_str = human_size(total_bytes)
+        except InstallError:
+            pass
+    if not fname.lower().endswith(ARCHIVE_SUFFIXES):
+        fname += ".rar"
+    entry = {
+        "slug": slug,
+        "title": title,
+        "url": str(post.get("link") or f"{APUNKAGAMES_SITE}/{post_slug}/"),
+        "cover": cover,
+        "genres": genres,
+        "year": "",
+        "developer": "",
+        "publisher": "",
+        "status": "ApunKaGames",
+        "source": "apunkagames",
+    }
+    detail = {
+        "slug": slug,
+        "v": DETAIL_VERSION,
+        "fetched": time.time(),
+        "title": title,
+        "cover": cover,
+        "about": about,
+        "genres": genres,
+        "screenshots": [u for u in imgs if u != cover][:6],
+        "files": [
+            {
+                "group": "main",
+                "name": fname,
+                "size": size_str or "Compressed",
+                "bytes": total_bytes,
+                "url": primary_url,
+                "mirrors": mirrors,
+                "lang": "EN",
+                "instructions": [],
+            }
+        ],
+    }
+    return entry, detail
+
+
+def sync_apunkagames(state: dict | None = None) -> list[dict]:
+    cats: dict[int, str] = {}
+    try:
+        cat_data, _ = fetch_json(f"{APUNKAGAMES_SITE}/wp-json/wp/v2/categories?per_page=100&_fields=id,name")
+        cats = {int(c["id"]): html.unescape(c["name"]) for c in cat_data if isinstance(c, dict)}
+    except (OSError, urllib.error.URLError, ValueError, TimeoutError):
+        pass
+    fields = "id,slug,link,title,content,categories,jetpack_featured_media_url"
+    raw: list[dict] = []
+    page, pages = 1, 1
+    while page <= pages:
+        try:
+            data, headers = fetch_json(
+                f"{APUNKAGAMES_SITE}/wp-json/wp/v2/posts?per_page=100&page={page}&_fields={fields}"
+            )
+        except (OSError, urllib.error.URLError, ValueError, TimeoutError):
+            break
+        pages = int(headers.get("X-WP-TotalPages") or 1)
+        if isinstance(data, list):
+            raw.extend(data)
+        if state is not None:
+            state.update(phase="list", done=page, total=pages)
+            write_json(SYNC_PATH, state)
+        page += 1
+    entries: list[dict] = []
+    for post in raw:
+        entry, detail = _parse_apunka_post(post, cats, verify_pixeldrain=False)
+        if entry and detail:
+            entries.append(entry)
+            write_json(detail_path(entry["slug"]), detail)
+    return entries
+
+
 def game_detail(slug: str, url: str | None = None, refresh: bool = False) -> dict:
     if not refresh:
         cached = cached_detail(slug)
         if cached:
             return cached
+    if slug.startswith("apunkagames-"):
+        post_slug = slug.removeprefix("apunkagames-")
+        data, _ = fetch_json(
+            f"{APUNKAGAMES_SITE}/wp-json/wp/v2/posts?slug={urllib.parse.quote(post_slug)}"
+            "&_fields=id,slug,link,title,content,categories,jetpack_featured_media_url"
+        )
+        if isinstance(data, list) and data:
+            entry, detail = _parse_apunka_post(data[0], {}, verify_pixeldrain=True)
+            if detail:
+                write_json(detail_path(slug), detail)
+                return detail
+        raise InstallError("Could not load ApunKaGames details for this game.")
     page = fetch_text(url or f"{SITE}/game/{slug}/")
     detail = parse_game_page(page)
     detail.update(slug=slug, v=DETAIL_VERSION, fetched=time.time())
@@ -471,6 +615,13 @@ def load_jobs() -> list[dict]:
 
 
 def mirror_links(file_url: str) -> dict:
+    low = (file_url or "").lower()
+    if "pixeldrain.com/" in low:
+        return {"pixeldrain": file_url}
+    if "mediafire.com/" in low:
+        return {"mediafire": file_url}
+    if "mega.nz/" in low or "mega.co.nz/" in low:
+        return {"mega": file_url}
     page = fetch_text(file_url)
     links = {}
     match = re.search(r'href="(https?://(?:www\.)?mediafire\.com/[^"]+)"', page)
@@ -480,6 +631,34 @@ def mirror_links(file_url: str) -> dict:
     if match:
         links["mega"] = html.unescape(match.group(1))
     return links
+
+
+def pixeldrain_id(url: str) -> str:
+    match = re.search(r"pixeldrain\.com/(?:u|file|api/file)/([A-Za-z0-9_-]+)", url or "")
+    if not match:
+        raise InstallError("Could not read the Pixeldrain link.")
+    return match.group(1)
+
+
+def pixeldrain_info(url: str) -> dict:
+    fid = pixeldrain_id(url)
+    try:
+        info, _ = fetch_json(f"https://pixeldrain.com/api/file/{fid}/info")
+    except (OSError, urllib.error.URLError, ValueError, TimeoutError) as exc:
+        raise InstallError(f"Pixeldrain check failed: {exc}")
+    if not isinstance(info, dict) or not info.get("can_download", True):
+        msg = info.get("availability_message") if isinstance(info, dict) else ""
+        raise InstallError(msg or "Pixeldrain file is unavailable.")
+    return {
+        "id": fid,
+        "name": str(info.get("name") or f"{fid}.rar"),
+        "size": int(info.get("size") or 0),
+        "url": f"https://pixeldrain.com/api/file/{fid}",
+    }
+
+
+def pixeldrain_direct(url: str) -> str:
+    return pixeldrain_info(url)["url"]
 
 
 def mediafire_direct(url: str) -> str:

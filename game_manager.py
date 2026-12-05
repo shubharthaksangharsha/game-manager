@@ -1517,6 +1517,7 @@ def install_worker(slug: str, file_name: str) -> None:
     job.set(pid=os.getpid(), state="resolving", message="Finding the download", error="")
     prefs = settings()
     title = slug
+    placeholder_id = ""
     try:
         entry = store.catalog_entry(slug) or {}
         title = entry.get("title") or slug
@@ -1526,24 +1527,78 @@ def install_worker(slug: str, file_name: str) -> None:
         chosen = next((row for row in files if row["name"] == file_name), files[0] if files else None)
         if chosen is None:
             raise store.InstallError("This game has no Windows download")
-        links = store.mirror_links(chosen["url"])
-        if not links.get("mediafire") and not links.get("mega"):
-            raise store.InstallError("This file has no MediaFire or MEGA mirror link.")
+        links = dict(chosen.get("mirrors") or {})
+        if not links:
+            links = store.mirror_links(chosen["url"])
+        if not any(links.get(k) for k in ("pixeldrain", "mediafire", "mega")):
+            raise store.InstallError("This file has no working Pixeldrain, MediaFire, or MEGA mirror link.")
+
+        # Put an installing placeholder in library.json right away so Play is locked until finished.
+        library = load_library()
+        existing = next((g for g in library["games"] if g.get("store") == slug), None)
+        if existing is None:
+            placeholder_id = unique_id(library, title)
+            placeholder = fresh_game(title, Path(""), placeholder_id)
+            placeholder["exe"] = ""
+            placeholder["store"] = slug
+            placeholder["installing"] = True
+            library["games"].append(placeholder)
+            save_library(library)
+            if not cover_path(placeholder_id).is_file():
+                save_cover(placeholder_id, detail.get("cover") or entry.get("cover") or "")
+        else:
+            placeholder_id = existing["id"]
+            existing["installing"] = True
+            save_library(library)
+
+        cover_img = str(cover_path(placeholder_id)) if cover_path(placeholder_id).is_file() else (detail.get("cover") or entry.get("cover") or "")
         archive = store.DOWNLOAD_DIR / chosen["name"]
         if not archive.is_file():
             job.set(state="downloading", message="Downloading", total=chosen.get("bytes") or 0)
-            if links.get("mediafire"):
+            last_err: Exception | None = None
+            downloaded = False
+            if links.get("pixeldrain") and not downloaded:
                 try:
-                    store.download(lambda: store.mediafire_direct(links["mediafire"]), archive, job, chosen.get("bytes") or 0)
-                except store.InstallError:
-                    if not links.get("mega"):
-                        raise
+                    store.download(lambda: store.pixeldrain_direct(links["pixeldrain"]), archive, job, chosen.get("bytes") or 0)
+                    downloaded = True
+                except store.InstallError as exc:
+                    last_err = exc
                     archive.with_name(archive.name + ".part").unlink(missing_ok=True)
-                    job.set(state="downloading", message="MediaFire unavailable, using MEGA", received=0)
+            if links.get("mediafire") and not downloaded:
+                try:
+                    if last_err:
+                        job.set(state="downloading", message="Trying MediaFire mirror", received=0)
+                    store.download(lambda: store.mediafire_direct(links["mediafire"]), archive, job, chosen.get("bytes") or 0)
+                    downloaded = True
+                except store.InstallError as exc:
+                    last_err = exc
+                    archive.with_name(archive.name + ".part").unlink(missing_ok=True)
+            if links.get("mega") and not downloaded:
+                try:
+                    if last_err:
+                        job.set(state="downloading", message="Trying MEGA mirror", received=0)
                     store.mega_download(links["mega"], archive, job, chosen.get("bytes") or 0)
-            else:
-                store.mega_download(links["mega"], archive, job, chosen.get("bytes") or 0)
-        job.set(state="installing", message="Unpacking", progress=0, speed=0)
+                    downloaded = True
+                except store.InstallError as exc:
+                    last_err = exc
+            if not downloaded:
+                raise last_err or store.InstallError("All download mirrors failed.")
+            notify(
+                title,
+                f"Download complete ({chosen['size']}). Preparing installation...",
+                tag="DOWNLOADED",
+                glyph="\uf019",
+                cover=cover_img,
+            )
+
+        job.set(state="installing", message="Unpacking and installing", progress=0, speed=0, gameId=placeholder_id)
+        notify(
+            title,
+            f"Installing {title}...",
+            tag="INSTALLING",
+            glyph="\uf0ad",
+            cover=cover_img,
+        )
         target = store.extract(archive, GAMES_DIR / folder_name(title), job)
         steps = []
         for row in files:
@@ -1553,10 +1608,9 @@ def install_worker(slug: str, file_name: str) -> None:
             disc = store.unpack_disc(target)
             if disc is not None:
                 kind, exe = store.find_exe(disc, steps)
-        library = load_library()
-        game_id = unique_id(library, title)
+        game_id = placeholder_id
         if kind == "setup" and exe is not None:
-            job.set(state="setup", message="Finish the installer window. Keep the folder it suggests.")
+            job.set(state="setup", message="Running installer automatically...", gameId=game_id)
             exe = run_setup(exe, game_id)
             if exe is None:
                 raise store.InstallError("The installer closed without installing a game .exe")
@@ -1564,11 +1618,16 @@ def install_worker(slug: str, file_name: str) -> None:
         if exe is None:
             raise store.InstallError("Could not find the game's .exe in the download")
         library = load_library()
-        game = fresh_game(title, exe, game_id)
-        game["store"] = slug
-        game["installDir"] = str(target)
-        game["installing"] = True
-        library["games"].append(game)
+        saved = find_game(library, game_id)
+        fresh = fresh_game(title, exe, game_id)
+        fresh["store"] = slug
+        fresh["installDir"] = str(target)
+        fresh["installing"] = True
+        if saved is not None:
+            idx = library["games"].index(saved)
+            library["games"][idx] = fresh
+        else:
+            library["games"].append(fresh)
         save_library(library)
         job.set(state="fixing", message="Checking the files the game needs", gameId=game_id)
         if not cover_path(game_id).is_file():
@@ -1594,10 +1653,18 @@ def install_worker(slug: str, file_name: str) -> None:
             cover=str(cover_path(game_id)) if cover_path(game_id).is_file() else (detail.get("cover") or entry.get("cover") or ""),
         )
     except store.InstallError as exc:
+        if placeholder_id:
+            lib = load_library()
+            lib["games"] = [g for g in lib["games"] if not (g.get("id") == placeholder_id and not g.get("exe"))]
+            save_library(lib)
         job.set(state="error", message=str(exc), speed=0)
         log_event("install", f"{title}: {exc}", level="error")
         notify(title, str(exc), urgent=True, tag="INSTALL FAILED", glyph="\uf071")
     except Exception as exc:  # noqa: BLE001 - the job file is the only place the UI can see this
+        if placeholder_id:
+            lib = load_library()
+            lib["games"] = [g for g in lib["games"] if not (g.get("id") == placeholder_id and not g.get("exe"))]
+            save_library(lib)
         job.set(state="error", message=f"Install failed: {exc}", speed=0)
         log_event("install", f"{title}: install failed: {exc}", level="error")
         notify(title, str(exc), urgent=True, tag="INSTALL FAILED", glyph="\uf071")
@@ -1620,16 +1687,7 @@ def apply_crack_files(target: Path, exe: Path) -> None:
                     pass
 
 
-def run_setup(setup: Path, game_id: str) -> Path | None:
-    proton = proton_path()
-    if proton is None:
-        raise store.InstallError("Proton is not installed. Open Steam and install Proton Experimental.")
-    prefix = steam_root() / "steamapps" / "compatdata" / game_id
-    prefix.mkdir(parents=True, exist_ok=True)
-    started = time.time()
-    env = launch_env({"id": game_id, "gpu": None, "dllOverrides": ""})
-    subprocess.run([str(proton), "waitforexitandrun", setup.name], cwd=str(setup.parent), env=env, check=False)
-    drive = prefix / "pfx" / "drive_c"
+def _scan_prefix_exe(drive: Path, started: float) -> Path | None:
     found = []
     for folder in (drive / "Program Files (x86)", drive / "Program Files", drive / "Games", drive):
         if not folder.is_dir():
@@ -1655,6 +1713,35 @@ def run_setup(setup: Path, game_id: str) -> Path | None:
                 found.append((not is_launcher, stat.st_size, path))
     found.sort(key=lambda item: (item[0], item[1]), reverse=True)
     return found[0][2] if found else None
+
+
+def run_setup(setup: Path, game_id: str) -> Path | None:
+    proton = proton_path()
+    if proton is None:
+        raise store.InstallError("Proton is not installed. Open Steam and install Proton Experimental.")
+    prefix = steam_root() / "steamapps" / "compatdata" / game_id
+    prefix.mkdir(parents=True, exist_ok=True)
+    drive = prefix / "pfx" / "drive_c"
+    env = launch_env({"id": game_id, "gpu": None, "dllOverrides": ""})
+    # Try silent installer flags first (Inno Setup, NSIS) so repacks install hands-free.
+    for silent_args in (
+        ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-"],
+        ["/S"],
+    ):
+        started = time.time()
+        res = subprocess.run(
+            [str(proton), "waitforexitandrun", setup.name, *silent_args],
+            cwd=str(setup.parent),
+            env=env,
+            check=False,
+            timeout=1800,
+        )
+        exe = _scan_prefix_exe(drive, started)
+        if exe is not None and res.returncode == 0:
+            return exe
+    started = time.time()
+    subprocess.run([str(proton), "waitforexitandrun", setup.name], cwd=str(setup.parent), env=env, check=False)
+    return _scan_prefix_exe(drive, started)
 
 
 def run_doctor(game_id: str, fix: bool) -> dict:
