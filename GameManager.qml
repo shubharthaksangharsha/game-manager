@@ -1796,32 +1796,24 @@ Item {
     }
   }
 
-  PanelWindow {
+  FloatingWindow {
     id: panel
     visible: root.opened || root.reveal > 0
-    anchors { top: true; bottom: true; left: true; right: true }
-    color: "transparent"
-    WlrLayershell.namespace: "game-manager"
-    WlrLayershell.layer: WlrLayer.Overlay
-    WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
-    exclusionMode: ExclusionMode.Ignore
-
-    Rectangle { anchors.fill: parent; color: Color.menu.scrim; opacity: root.reveal }
-    MouseArea { anchors.fill: parent; onClicked: root.dismiss() }
+    title: "Game Manager"
+    color: root.steamBg
+    implicitWidth: Style.space(1320)
+    implicitHeight: Style.space(840)
+    minimumSize: Qt.size(Style.space(800), Style.space(520))
+    onVisibleChanged: {
+      if (!visible && root.opened) root.dismiss()
+    }
 
     Rectangle {
       id: window
-      anchors.centerIn: parent
+      anchors.fill: parent
       opacity: root.reveal
-      scale: 0.94 + 0.06 * root.reveal
-      transform: Translate { y: (1 - root.reveal) * Style.space(40) }
-      width: Math.min(panel.width - Style.space(48), Style.space(1720))
-      height: Math.min(panel.height - Style.space(40), Style.space(1040))
       color: root.steamBg
-      radius: root.steamRadius + Style.space(4)
       clip: true
-      border.width: 1
-      border.color: root.steamLine
 
       MouseArea { anchors.fill: parent; onClicked: root.resMenuOpen = false }
       FocusScope {

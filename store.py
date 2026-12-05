@@ -64,6 +64,7 @@ SKIP_EXE = re.compile(
 SKIP_DIRS = {
     "redist", "_commonredist", "commonredist", "directx", "support",
     "dotnet", "vcredist", "prereq", "prereqs", "tools", "extras", "manual", "goodies", "steam",
+    "crack", "cracks", "nocd", "nodvd",
 }
 ACTIVE_JOB_STATES = ("queued", "resolving", "downloading", "installing", "setup", "fixing")
 
@@ -680,13 +681,6 @@ def named_exes(steps: list[str]) -> list[str]:
 
 def find_exe(folder: Path, steps: list[str]) -> tuple[str, Path | None]:
     exes = [path for path in folder.rglob("*") if path.suffix.lower() == ".exe" and path.is_file()]
-    wanted = named_exes(steps)
-    for name in wanted:
-        if SKIP_EXE.search(Path(name).stem):
-            continue
-        for path in exes:
-            if path.name.lower() == name and not in_skip_dir(path):
-                return "game", path
 
     def in_skip_dir(path: Path) -> bool:
         try:
@@ -695,15 +689,29 @@ def find_exe(folder: Path, steps: list[str]) -> tuple[str, Path | None]:
             parts = set()
         return bool(parts & SKIP_DIRS)
 
+    def is_disc_dir(directory: Path) -> bool:
+        return directory.name.lower() in ("disc", "setup") or any(
+            (directory / marker).is_file()
+            for marker in ("autorun.inf", "data1.bin", "data1.cab", "setup.exe", "install.zip")
+        )
+
     setups = [
         path
         for path in exes
         if not in_skip_dir(path) and re.fullmatch(r"(setup|install|autorun)\w*\.exe", path.name, re.I)
     ]
-    is_disc_root = folder.name.lower() == "disc" or any((folder / name).is_file() for name in ("autorun.inf", "data1.bin", "data1.cab", "setup.exe"))
+    is_disc_root = is_disc_dir(folder) or any(is_disc_dir(path.parent) for path in setups)
     if is_disc_root and setups:
-        setups.sort(key=lambda path: (len(path.relative_to(folder).parts), path.name.lower() != "setup.exe"))
+        setups.sort(key=lambda path: (len(path.relative_to(folder).parts), path.name.lower() not in ("setup.exe", "autorun.exe")))
         return "setup", setups[0]
+
+    wanted = named_exes(steps)
+    for name in wanted:
+        if SKIP_EXE.search(Path(name).stem):
+            continue
+        for path in exes:
+            if path.name.lower() == name and not in_skip_dir(path):
+                return "game", path
 
     games = [
         path
