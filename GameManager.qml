@@ -55,6 +55,7 @@ Item {
       hoverEnabled: true
       enabled: play.enabled
       cursorShape: Qt.PointingHandCursor
+      onEntered: root.playNavSound()
       onClicked: {
         root.playLocalSound("select", false)
         play.clicked()
@@ -213,6 +214,7 @@ Item {
       anchors.fill: parent
       hoverEnabled: true
       cursorShape: Qt.PointingHandCursor
+      onEntered: root.playNavSound()
       onClicked: {
         root.playLocalSound("select", false)
         tag.clicked()
@@ -267,6 +269,7 @@ Item {
       anchors.fill: parent
       hoverEnabled: true
       cursorShape: Qt.PointingHandCursor
+      onEntered: root.playNavSound()
       onClicked: {
         root.playLocalSound("select", false)
         chip.clicked()
@@ -300,6 +303,7 @@ Item {
       anchors.fill: parent
       hoverEnabled: true
       cursorShape: Qt.PointingHandCursor
+      onEntered: root.playNavSound()
       onClicked: {
         root.playLocalSound("select", false)
         pill.clicked()
@@ -2366,7 +2370,11 @@ Item {
                 anchors.fill: parent
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
-                onClicked: root.view = "settings"
+                onEntered: root.playNavSound()
+                onClicked: {
+                  root.playLocalSound("tab", false)
+                  root.view = "settings"
+                }
               }
             }
             Rectangle {
@@ -2386,6 +2394,7 @@ Item {
                 anchors.fill: parent
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
+                onEntered: root.playNavSound()
                 onClicked: root.dismiss()
               }
             }
@@ -2735,7 +2744,11 @@ Item {
                         anchors.fill: parent
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: root.view = "store"
+                        onEntered: root.playNavSound()
+                        onClicked: {
+                          root.playLocalSound("tab", false)
+                          root.view = "store"
+                        }
                       }
                     }
                   }
@@ -2762,7 +2775,11 @@ Item {
                       anchors.fill: parent
                       hoverEnabled: true
                       cursorShape: Qt.PointingHandCursor
-                      onClicked: root.view = "store"
+                      onEntered: root.playNavSound()
+                      onClicked: {
+                        root.playLocalSound("tab", false)
+                        root.view = "store"
+                      }
                     }
                   }
                 }
@@ -2902,7 +2919,9 @@ Item {
                           anchors.fill: parent
                           hoverEnabled: true
                           cursorShape: Qt.PointingHandCursor
+                          onEntered: root.playNavSound()
                           onClicked: {
+                            root.playLocalSound("select", false)
                             root.selectedId = gameId
                             root.page = "overview"
                             root.fillDetails(true)
@@ -2943,7 +2962,11 @@ Item {
                           id: foundMouse
                           anchors.fill: parent
                           hoverEnabled: true
-                          onClicked: root.run("add", { name: gameName, exe: exe })
+                          onEntered: root.playNavSound()
+                          onClicked: {
+                            root.playLocalSound("select", false)
+                            root.run("add", { name: gameName, exe: exe })
+                          }
                         }
                       }
                     }
@@ -2968,7 +2991,11 @@ Item {
                       hoverEnabled: true
                       enabled: !root.busy
                       cursorShape: Qt.PointingHandCursor
-                      onClicked: root.run("scan", {})
+                      onEntered: root.playNavSound()
+                      onClicked: {
+                        root.playLocalSound("select", false)
+                        root.run("scan", {})
+                      }
                     }
                   }
                   Item { Layout.fillWidth: true }
@@ -2983,7 +3010,11 @@ Item {
                       anchors.fill: parent
                       hoverEnabled: true
                       cursorShape: Qt.PointingHandCursor
-                      onClicked: root.view = "store"
+                      onEntered: root.playNavSound()
+                      onClicked: {
+                        root.playLocalSound("tab", false)
+                        root.view = "store"
+                      }
                     }
                   }
                 }
@@ -3206,7 +3237,11 @@ Item {
                     hoverEnabled: true
                     enabled: !root.busy
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: root.run("move", { id: root.selectedId })
+                    onEntered: root.playNavSound()
+                    onClicked: {
+                      root.playLocalSound("select", false)
+                      root.run("move", { id: root.selectedId })
+                    }
                   }
                 }
                 Text {
@@ -3220,7 +3255,9 @@ Item {
                     hoverEnabled: true
                     enabled: !root.busy
                     cursorShape: Qt.PointingHandCursor
+                    onEntered: root.playNavSound()
                     onClicked: {
+                      root.playLocalSound("select", false)
                       var game = root.current()
                       root.run("remove", { id: root.selectedId, deleteFiles: !!(game && game.store && game.inGames) })
                     }
@@ -3437,7 +3474,11 @@ Item {
                             anchors.fill: parent
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
-                            onClicked: root.lightbox = modelData
+                            onEntered: root.playNavSound()
+                            onClicked: {
+                              root.playLocalSound("select", false)
+                              root.lightbox = modelData
+                            }
                           }
                         }
                       }
@@ -4266,7 +4307,9 @@ Item {
                           anchors.fill: parent
                           hoverEnabled: true
                           cursorShape: Qt.PointingHandCursor
+                          onEntered: root.playNavSound()
                           onClicked: {
+                            root.playLocalSound("select", false)
                             root.storeGenre = modelData
                             root.storeIndex = 0
                             root.refreshStore(false)
@@ -4321,7 +4364,11 @@ Item {
                       anchors.fill: parent
                       hoverEnabled: true
                       cursorShape: Qt.PointingHandCursor
-                      onClicked: root.run("store_sync", {})
+                      onEntered: root.playNavSound()
+                      onClicked: {
+                        root.playLocalSound("select", false)
+                        root.run("store_sync", {})
+                      }
                     }
                   }
                 }
@@ -4504,7 +4551,11 @@ Item {
                         anchors.fill: parent
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: root.storeSelected = ""
+                        onEntered: root.playNavSound()
+                        onClicked: {
+                          root.playLocalSound("select", false)
+                          root.storeSelected = ""
+                        }
                       }
                     }
                     Row {
@@ -4653,7 +4704,11 @@ Item {
                               anchors.fill: parent
                               hoverEnabled: true
                               cursorShape: Qt.PointingHandCursor
-                              onClicked: root.run("cancel", { slug: root.storeSelected })
+                              onEntered: root.playNavSound()
+                              onClicked: {
+                                root.playLocalSound("select", false)
+                                root.run("cancel", { slug: root.storeSelected })
+                              }
                             }
                           }
                         }
@@ -4731,7 +4786,11 @@ Item {
                           anchors.fill: parent
                           hoverEnabled: true
                           cursorShape: Qt.PointingHandCursor
-                          onClicked: root.storePick = modelData.name
+                          onEntered: root.playNavSound()
+                          onClicked: {
+                            root.playLocalSound("select", false)
+                            root.storePick = modelData.name
+                          }
                         }
                       }
                     }
@@ -4792,7 +4851,11 @@ Item {
                             anchors.fill: parent
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
-                            onClicked: root.lightbox = modelData
+                            onEntered: root.playNavSound()
+                            onClicked: {
+                              root.playLocalSound("select", false)
+                              root.lightbox = modelData
+                            }
                           }
                         }
                       }
@@ -4954,7 +5017,11 @@ Item {
                         anchors.fill: parent
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: root.run("cancel", { slug: slug, forget: true })
+                        onEntered: root.playNavSound()
+                        onClicked: {
+                          root.playLocalSound("select", false)
+                          root.run("cancel", { slug: slug, forget: true })
+                        }
                       }
                     }
                   }
@@ -5024,7 +5091,9 @@ Item {
                 anchors.fill: parent
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
+                onEntered: root.playNavSound()
                 onClicked: {
+                  root.playLocalSound("select", false)
                   root.resMenuOpen = false
                   root.update({ resolution: modelData })
                 }
