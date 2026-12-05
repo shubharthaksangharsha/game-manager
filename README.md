@@ -200,6 +200,7 @@ omarchy-shell shell summon game.manager '{"slug":"need-for-speed-most-wanted-n7g
 
 - **Nested setup & crack detection (`store.py`):** `find_exe` now detects nested disc/setup directories (`setup/`, `disc/`, `autorun.inf`, `install.zip`, `data1.bin`, `data1.cab`, `setup.exe`) and excludes `crack`/`nocd`/`nodvd` folders from main exe scanning, so installer-based releases run setup and copy crack files automatically instead of launching an uncracked setup binary.
 - **Non-blocking window (`GameManager.qml`):** Switched the main launcher from an exclusive `Overlay` `PanelWindow` to a standard `FloatingWindow`, so you can scroll to and interact with other windows (such as your IDE in Hyprland's scrolling layout) without dismissing Game Manager first.
+- **Menu cursor flickering (`game_manager.py`):** Changed `ensure_mouse_warp` from `"MouseWarpOverride"="force"` to `"MouseWarpOverride"="enable"` so Wine only warps the pointer for exclusive DirectInput capture instead of snapping the cursor back to center in game menus.
 
 ## Donate
 

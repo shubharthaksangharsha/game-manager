@@ -1947,7 +1947,7 @@ def ensure_mouse_warp(game: dict) -> None:
     if "[Software\\\\Wine\\\\DirectInput]" in text:
         updated, count = re.subn(
             r'(\[Software\\\\Wine\\\\DirectInput\][^\[]*?"MouseWarpOverride"=)"[^"]*"',
-            r'\g<1>"force"',
+            r'\g<1>"enable"',
             text,
             count=1,
             flags=re.S,
@@ -1955,11 +1955,11 @@ def ensure_mouse_warp(game: dict) -> None:
         if count == 0:
             updated = text.replace(
                 "[Software\\\\Wine\\\\DirectInput]",
-                '[Software\\\\Wine\\\\DirectInput]\n"MouseWarpOverride"="force"',
+                '[Software\\\\Wine\\\\DirectInput]\n"MouseWarpOverride"="enable"',
                 1,
             )
     else:
-        updated = text.rstrip() + '\n\n[Software\\\\Wine\\\\DirectInput]\n"MouseWarpOverride"="force"\n'
+        updated = text.rstrip() + '\n\n[Software\\\\Wine\\\\DirectInput]\n"MouseWarpOverride"="enable"\n'
     if updated != text:
         try:
             user_reg.write_text(updated)
