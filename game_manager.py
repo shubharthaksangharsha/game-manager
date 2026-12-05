@@ -45,6 +45,7 @@ DEFAULT_SETTINGS = {
     "soundQuit": True,
     "soundOpen": True,
     "soundClose": True,
+    "soundNav": True,
     "defaultFullscreen": True,
     "defaultResolution": "1024x768",
     "defaultGpu": "auto",

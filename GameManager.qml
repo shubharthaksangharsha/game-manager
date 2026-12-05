@@ -115,6 +115,7 @@ Item {
       anchors.fill: parent
       hoverEnabled: true
       cursorShape: Qt.PointingHandCursor
+      onEntered: root.playNavSound()
       onClicked: nav.clicked()
     }
   }
@@ -171,6 +172,7 @@ Item {
       anchors.fill: parent
       hoverEnabled: true
       cursorShape: Qt.PointingHandCursor
+      onEntered: root.playNavSound()
       onClicked: tab.clicked()
     }
   }
@@ -541,6 +543,7 @@ Item {
       anchors.fill: parent
       hoverEnabled: true
       cursorShape: Qt.PointingHandCursor
+      onEntered: root.playNavSound()
       onClicked: tile.clicked()
     }
   }
@@ -687,7 +690,15 @@ Item {
   property real reveal: 0
   property bool pausedByUs: false
   property string pausedNames: ""
+  property double lastNavSoundAt: 0
   readonly property bool overlayActive: root.pausedByUs || root.hasRunningGame()
+
+  onViewChanged: if (root.opened) root.playNavSound()
+  onSelectedIdChanged: if (root.opened) root.playNavSound()
+  onHomeRowChanged: if (root.opened) root.playNavSound()
+  onHomeColChanged: if (root.opened) root.playNavSound()
+  onStoreIndexChanged: if (root.opened) root.playNavSound()
+  onDownloadIndexChanged: if (root.opened) root.playNavSound()
 
   function hasRunningGame() {
     for (var i = 0; i < root.games.length; i++) {
@@ -706,6 +717,15 @@ Item {
     soundProc.running = false
     soundProc.command = ["python3", root.py, "api", "sound", JSON.stringify({ event: event, force: false })]
     soundProc.running = true
+  }
+
+  function playNavSound() {
+    var now = Date.now()
+    if (now - root.lastNavSoundAt < 45) return
+    root.lastNavSoundAt = now
+    navSoundProc.running = false
+    navSoundProc.command = ["python3", root.py, "api", "sound", JSON.stringify({ event: "nav", force: false })]
+    navSoundProc.running = true
   }
   property string toastGlyph: ""
   property string toastTag: ""
@@ -1713,6 +1733,11 @@ Item {
 
   Process {
     id: soundProc
+    command: []
+  }
+
+  Process {
+    id: navSoundProc
     command: []
   }
 
@@ -3893,6 +3918,15 @@ Item {
                     spacing: Style.space(10)
                     Chip { caption: "Test"; glyph: "\uf00d"; onClicked: root.testSound("close") }
                     Switch { checked: root.settings.soundClose !== false; onToggled: root.setSetting("soundClose", !checked) }
+                  }
+                }
+                SettingRow {
+                  title: "On Hover / Navigate"
+                  description: "Play a tactile selection tick when hovering games or using arrow keys."
+                  Row {
+                    spacing: Style.space(10)
+                    Chip { caption: "Test"; glyph: "\uf061"; onClicked: root.testSound("nav") }
+                    Switch { checked: root.settings.soundNav !== false; onToggled: root.setSetting("soundNav", !checked) }
                   }
                 }
               }
