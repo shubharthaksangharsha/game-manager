@@ -595,6 +595,7 @@ def run_voice_session(reasoning_model: str = DEFAULT_MODEL, voice_model: str = L
     _write_voice_state(active=True, pid=os.getpid(), state="connecting", model=chosen_voice, reasoningModel=reasoning_model, error="")
     try:
         ws = _SimpleWS(ws_url)
+        ws.sock.settimeout(None)
     except Exception as exc:
         _write_voice_state(active=False, state="error", error=str(exc))
         return 1
@@ -632,12 +633,12 @@ def run_voice_session(reasoning_model: str = DEFAULT_MODEL, voice_model: str = L
 
     stop_flag = threading.Event()
     rec = subprocess.Popen(
-        ["pw-record", "--rate", "16000", "--channels", "1", "--format", "s16", "-"],
+        ["parecord", "--raw", "--rate=16000", "--channels=1", "--format=s16le"],
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
     )
     play = subprocess.Popen(
-        ["pw-play", "--rate", "24000", "--channels", "1", "--format", "s16", "-"],
+        ["paplay", "--raw", "--rate=24000", "--channels=1", "--format=s16le"],
         stdin=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
     )
@@ -651,7 +652,7 @@ def run_voice_session(reasoning_model: str = DEFAULT_MODEL, voice_model: str = L
             try:
                 ws.send_text(json.dumps({
                     "realtimeInput": {
-                        "mediaChunks": [{"mimeType": "audio/pcm;rate=16000", "data": base64.b64encode(pcm).decode()}]
+                        "audio": {"mimeType": "audio/pcm;rate=16000", "data": base64.b64encode(pcm).decode()}
                     }
                 }))
             except OSError:

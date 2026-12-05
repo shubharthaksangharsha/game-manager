@@ -2260,7 +2260,7 @@ Item {
           event.accepted = true
         }
         Keys.onPressed: function(event) {
-          var inputFocused = searchField.input.activeFocus || storeSearch.input.activeFocus || pathField.input.activeFocus || dllField.activeFocus || fileField.input.activeFocus || apsaraInput.activeFocus
+          var inputFocused = searchField.input.activeFocus || storeSearch.input.activeFocus || pathField.input.activeFocus || dllField.activeFocus || fileField.input.activeFocus
           if ((event.modifiers & Qt.AltModifier)) {
             if (event.key === Qt.Key_1) root.view = "home"
             else if (event.key === Qt.Key_2) root.view = "library"
@@ -2689,12 +2689,7 @@ Item {
                 onEntered: root.playNavSound()
                 onClicked: {
                   root.playLocalSound("tab", false)
-                  root.apsaraOpen = !root.apsaraOpen
-                  if (root.apsaraOpen && !root.apsaraVoiceActive) {
-                    root.toggleApsaraVoice()
-                  } else if (!root.apsaraOpen && root.apsaraVoiceActive) {
-                    root.toggleApsaraVoice()
-                  }
+                  root.toggleApsaraVoice()
                 }
               }
             }
@@ -5452,186 +5447,35 @@ Item {
         }
       }
 
-      // -------------------------------------------------------------- Apsara Assistant Drawer
-      Rectangle {
-        id: apsaraDrawer
-        visible: root.apsaraOpen
-        anchors.top: parent.top
-        anchors.bottom: parent.bottom
+      // -------------------------------------------------------------- Floating Apsara Robot (only robot, no drawer clutter)
+      Item {
+        id: apsaraFloating
         anchors.right: parent.right
-        anchors.topMargin: Style.space(66)
-        width: Math.min(parent.width * 0.45, Style.space(460))
+        anchors.bottom: parent.bottom
+        anchors.rightMargin: Style.space(26)
+        anchors.bottomMargin: Style.space(22)
+        width: 72
+        height: 82
         z: 50
-        color: root.steamNav
-        border.width: 1
-        border.color: root.steamLine
-        transform: Translate {
-          x: root.apsaraOpen ? 0 : apsaraDrawer.width
-          Behavior on x { NumberAnimation { duration: 260; easing.type: Easing.OutBack } }
+        scale: apsaraFloatMouse.pressed ? 0.92 : (apsaraFloatMouse.containsMouse || root.apsaraVoiceActive ? 1.08 : 1.0)
+        Behavior on scale { NumberAnimation { duration: 180; easing.type: Easing.OutBack } }
+
+        ApsaraRobot {
+          anchors.centerIn: parent
+          scaleFactor: 1.0
+          state: root.apsaraBusy ? "thinking" : (root.apsaraVoiceActive ? root.apsaraVoiceState : "idle")
+          waving: apsaraFloatMouse.containsMouse && !root.apsaraVoiceActive
+          bubbleText: root.apsaraVoiceActive
+            ? (root.apsaraVoiceState === "connecting" ? "CONNECTING" : root.apsaraVoiceState.toUpperCase())
+            : (apsaraFloatMouse.containsMouse ? "TALK TO APSARA" : "")
         }
-
-        MouseArea { anchors.fill: parent; onClicked: {} }
-
-        ColumnLayout {
+        MouseArea {
+          id: apsaraFloatMouse
           anchors.fill: parent
-          anchors.margins: Style.space(16)
-          spacing: Style.space(12)
-
-          // Header with Light-Mode Apsara Robot + Voice Toggle
-          RowLayout {
-            Layout.fillWidth: true
-            spacing: Style.space(12)
-            Item {
-              width: 56; height: 64
-              ApsaraRobot {
-                anchors.centerIn: parent
-                scaleFactor: 0.80
-                state: root.apsaraBusy ? "thinking" : (root.apsaraVoiceActive ? root.apsaraVoiceState : "idle")
-                waving: root.apsaraOpen && apsaraMessages.count === 0
-                bubbleText: root.apsaraBusy ? "THINKING" : (root.apsaraVoiceActive ? root.apsaraVoiceState.toUpperCase() : "")
-              }
-              MouseArea {
-                anchors.fill: parent
-                cursorShape: Qt.PointingHandCursor
-                onClicked: root.toggleApsaraVoice()
-              }
-            }
-            ColumnLayout {
-              Layout.fillWidth: true
-              spacing: Style.space(2)
-              Text {
-                text: "Apsara Assistant"
-                color: root.steamText
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.subtitle
-                font.bold: true
-              }
-              Text {
-                text: root.apsaraBusy
-                  ? "Diagnosing & fixing…"
-                  : (root.apsaraVoiceActive ? ("Voice active · " + root.apsaraVoiceState) : "Click Apsara to talk or type below")
-                color: root.apsaraVoiceActive ? root.steamGreen : root.steamBlue
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
-              }
-            }
-            Chip {
-              caption: root.apsaraVoiceActive ? "Mute" : "Talk"
-              glyph: root.apsaraVoiceActive ? "\uf04d" : "\uf130"
-              onClicked: root.toggleApsaraVoice()
-            }
-          }
-
-          // Quick action chips
-          Flow {
-            Layout.fillWidth: true
-            spacing: Style.space(6)
-            Repeater {
-              model: ["Check my library", "Diagnose crashes", "Check NBA Live 2003", "Search Prototype 2"]
-              delegate: Chip {
-                required property string modelData
-                caption: modelData
-                onClicked: root.apsaraAsk(modelData)
-              }
-            }
-          }
-
-          Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: root.steamLine }
-
-          // Chat messages
-          ListView {
-            id: apsaraChatList
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            clip: true
-            spacing: Style.space(10)
-            model: apsaraMessages
-            onCountChanged: Qt.callLater(function() { apsaraChatList.positionViewAtEnd() })
-            delegate: ColumnLayout {
-              required property string role
-              required property string text
-              required property string model
-              required property string tools
-              width: apsaraChatList.width
-              spacing: Style.space(4)
-              Rectangle {
-                Layout.alignment: role === "user" ? Qt.AlignRight : Qt.AlignLeft
-                Layout.maximumWidth: apsaraChatList.width * 0.9
-                implicitWidth: Math.min(apsaraChatList.width * 0.9, msgText.implicitWidth + Style.space(20))
-                implicitHeight: msgText.implicitHeight + Style.space(16)
-                radius: Style.space(10)
-                color: role === "user" ? root.steamBlue : root.steamCard
-                border.width: role === "user" ? 0 : 1
-                border.color: root.steamLine
-                Text {
-                  id: msgText
-                  anchors.fill: parent
-                  anchors.margins: Style.space(10)
-                  text: parent.parent.text
-                  color: parent.parent.role === "user" ? root.steamOnAccent : root.steamText
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.bodySmall
-                  wrapMode: Text.Wrap
-                }
-              }
-              Text {
-                visible: tools !== ""
-                Layout.alignment: role === "user" ? Qt.AlignRight : Qt.AlignLeft
-                text: tools ? ("actions: " + tools) : ""
-                color: root.steamMuted
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
-              }
-            }
-          }
-
-          // Input box
-          RowLayout {
-            Layout.fillWidth: true
-            spacing: Style.space(8)
-            Rectangle {
-              Layout.fillWidth: true
-              Layout.preferredHeight: Style.space(38)
-              radius: Style.space(8)
-              color: root.steamCard
-              border.width: 1
-              border.color: apsaraInput.activeFocus ? root.steamBlue : root.steamLine
-              TextInput {
-                id: apsaraInput
-                anchors.fill: parent
-                anchors.margins: Style.space(10)
-                color: root.steamText
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.bodySmall
-                verticalAlignment: TextInput.AlignVCenter
-                clip: true
-                Keys.onReturnPressed: {
-                  var txt = apsaraInput.text
-                  apsaraInput.text = ""
-                  root.apsaraAsk(txt)
-                }
-                Text {
-                  anchors.fill: parent
-                  verticalAlignment: Text.AlignVCenter
-                  text: "Ask Apsara to fix a game, check logs, or launch…"
-                  color: root.steamMuted
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.bodySmall
-                  visible: apsaraInput.text === "" && !apsaraInput.activeFocus
-                }
-              }
-            }
-            PlayButton {
-              caption: "ASK"
-              glyph: "\uf1d8"
-              enabled: !root.apsaraBusy
-              onClicked: {
-                var txt = apsaraInput.text
-                apsaraInput.text = ""
-                root.apsaraAsk(txt)
-              }
-            }
-          }
+          hoverEnabled: true
+          cursorShape: Qt.PointingHandCursor
+          onEntered: root.playNavSound()
+          onClicked: root.toggleApsaraVoice()
         }
       }
 
