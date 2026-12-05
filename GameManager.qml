@@ -645,7 +645,151 @@ Item {
   property var manifest: null
   property bool opened: false
 
+  component ApsaraRobot: Item {
+    id: robo
+    property real scaleFactor: 1.0
+    property string state: "idle" // idle | listening | thinking | speaking
+    property bool waving: false
+    implicitWidth: 44 * scaleFactor
+    implicitHeight: 54 * scaleFactor
+
+    property color accentColor: state === "listening" ? root.steamGreen : (state === "thinking" ? root.steamWarn : root.steamBlue)
+    property color shellColor: root.steamCard
+    property color visorColor: "#111A24"
+    property bool blink: false
+
+    Timer {
+      interval: 3400
+      repeat: true
+      running: true
+      onTriggered: {
+        robo.blink = true
+        blinkReset.restart()
+      }
+    }
+    Timer {
+      id: blinkReset
+      interval: 130
+      onTriggered: robo.blink = false
+    }
+
+    Item {
+      width: 44
+      height: 54
+      scale: robo.scaleFactor
+      transformOrigin: Item.TopLeft
+
+      // Antenna stem + glowing tip
+      Rectangle {
+        x: 20; y: 2; width: 4; height: 7; radius: 2
+        color: robo.accentColor
+      }
+      Rectangle {
+        id: antennaTip
+        x: 18; y: 0; width: 8; height: 6; radius: 3
+        color: robo.accentColor
+        SequentialAnimation on opacity {
+          loops: Animation.Infinite
+          running: robo.state !== "idle"
+          NumberAnimation { to: 0.45; duration: 420 }
+          NumberAnimation { to: 1.0; duration: 420 }
+        }
+      }
+
+      // Ears
+      Rectangle { x: 2; y: 15; width: 5; height: 10; radius: 2; color: robo.accentColor; opacity: 0.85 }
+      Rectangle { x: 37; y: 15; width: 5; height: 10; radius: 2; color: robo.accentColor; opacity: 0.85 }
+
+      // Head
+      Rectangle {
+        x: 6; y: 9; width: 32; height: 22; radius: 6
+        color: robo.shellColor
+        border.width: 2
+        border.color: robo.accentColor
+
+        // Visor
+        Rectangle {
+          x: 4; y: 4; width: 24; height: 14; radius: 4
+          color: robo.visorColor
+
+          // Eyes
+          Rectangle {
+            x: 5; y: robo.blink ? 5 : 3; width: 5; height: robo.blink ? 1.5 : 5; radius: 2
+            color: robo.accentColor
+          }
+          Rectangle {
+            x: 14; y: robo.blink ? 5 : 3; width: 5; height: robo.blink ? 1.5 : 5; radius: 2
+            color: robo.accentColor
+          }
+
+          // Animated 3-bar mouth
+          Row {
+            anchors.horizontalCenter: parent.horizontalCenter
+            y: 10
+            spacing: 2
+            Repeater {
+              model: 3
+              delegate: Rectangle {
+                required property int index
+                width: 3
+                height: robo.state === "speaking" ? (index === 1 ? 3 : 2) : 2
+                radius: 1
+                color: robo.accentColor
+                opacity: robo.state === "idle" ? 0.65 : 1.0
+                SequentialAnimation on height {
+                  loops: Animation.Infinite
+                  running: robo.state === "speaking"
+                  NumberAnimation { to: index === 1 ? 4 : 3; duration: 110 + index * 35 }
+                  NumberAnimation { to: 1.5; duration: 110 + index * 35 }
+                }
+              }
+            }
+          }
+        }
+      }
+
+      // Body
+      Rectangle {
+        x: 10; y: 32; width: 24; height: 18; radius: 5
+        color: robo.shellColor
+        border.width: 2
+        border.color: robo.accentColor
+        Rectangle {
+          anchors.centerIn: parent
+          width: 12; height: 10; radius: 3
+          color: Util.alpha(robo.accentColor, 0.22)
+          border.width: 1
+          border.color: robo.accentColor
+          Text {
+            anchors.centerIn: parent
+            text: "A"
+            color: robo.accentColor
+            font.family: root.fontFamily
+            font.pixelSize: 8
+            font.bold: true
+          }
+        }
+      }
+
+      // Arms
+      Rectangle {
+        x: 3; y: 34; width: 6; height: 13; radius: 3
+        color: robo.accentColor
+        opacity: 0.9
+      }
+      Rectangle {
+        x: 35; y: 34; width: 6; height: 13; radius: 3
+        color: robo.accentColor
+        opacity: 0.9
+        transformOrigin: Item.Top
+        rotation: robo.waving ? -35 : (robo.state === "thinking" ? -20 : 0)
+        Behavior on rotation { NumberAnimation { duration: 180 } }
+      }
+    }
+  }
+
   readonly property string py: Quickshell.env("HOME") + "/.config/omarchy/plugins/game.manager/game_manager.py"
+  readonly property string apsaraPy: Quickshell.env("HOME") + "/.config/omarchy/plugins/game.manager/apsara.py"
   readonly property string soundDir: Quickshell.env("HOME") + "/.config/omarchy/plugins/game.manager/sounds"
   readonly property color steamText: Color.menu.text
   readonly property color steamMuted: Util.alpha(Color.menu.text, 0.62)
@@ -784,6 +928,44 @@ Item {
   property real resMenuX: 0
   property real resMenuY: 0
   property string lightbox: ""
+
+  property bool apsaraOpen: false
+  property bool apsaraBusy: false
+  property string apsaraModel: "gemini-4-hydrogen"
+  property string apsaraVoiceModel: "gemini-4-live"
+  property bool apsaraVoiceActive: false
+  property string apsaraVoiceState: "idle"
+  ListModel { id: apsaraMessages }
+
+  function apsaraAsk(text) {
+    var q = String(text || "").trim()
+    if (!q || root.apsaraBusy) return
+    root.playLocalSound("select", false)
+    apsaraMessages.append({ role: "user", text: q, model: "", tools: "" })
+    var hist = []
+    var start = Math.max(0, apsaraMessages.count - 9)
+    for (var i = start; i < apsaraMessages.count - 1; i++) {
+      var m = apsaraMessages.get(i)
+      hist.push({ role: m.role, text: m.text })
+    }
+    root.apsaraBusy = true
+    apsaraProc.command = ["python3", root.apsaraPy, "ask", JSON.stringify({ prompt: q, model: root.apsaraModel, history: hist })]
+    apsaraProc.running = true
+  }
+
+  function toggleApsaraVoice() {
+    root.playLocalSound("select", false)
+    if (root.apsaraVoiceActive) {
+      apsaraVoiceCtrlProc.command = ["python3", root.apsaraPy, "voice-stop"]
+      apsaraVoiceCtrlProc.running = true
+      root.apsaraVoiceActive = false
+      root.apsaraVoiceState = "idle"
+    } else {
+      root.apsaraVoiceActive = true
+      root.apsaraVoiceState = "connecting"
+      Quickshell.execDetached(["python3", root.apsaraPy, "voice-start", root.apsaraModel, root.apsaraVoiceModel])
+    }
+  }
 
   function open(payloadJson) {
     var payload = {}
@@ -1781,6 +1963,62 @@ Item {
   }
 
   Process {
+    id: apsaraProc
+    command: []
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        root.apsaraBusy = false
+        var data = {}
+        try { data = JSON.parse(text || "{}") } catch (e) { data = { ok: false, error: "Invalid response from Apsara" } }
+        if (!data.ok) {
+          apsaraMessages.append({ role: "model", text: data.error || "Apsara hit an error.", model: root.apsaraModel, tools: "" })
+          return
+        }
+        var toolsList = []
+        var used = data.toolsUsed || []
+        for (var i = 0; i < used.length; i++) {
+          if (toolsList.indexOf(used[i].name) === -1) toolsList.push(used[i].name)
+        }
+        apsaraMessages.append({
+          role: "model",
+          text: data.reply || "Done.",
+          model: data.model || root.apsaraModel,
+          tools: toolsList.join(" · ")
+        })
+        root.playLocalSound("toast", false)
+        if (used.length > 0) root.refresh()
+      }
+    }
+  }
+
+  Process {
+    id: apsaraVoiceCtrlProc
+    command: []
+  }
+
+  Process {
+    id: apsaraVoicePollProc
+    command: ["python3", root.apsaraPy, "voice-status"]
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        var data = {}
+        try { data = JSON.parse(text || "{}") } catch (e) { return }
+        root.apsaraVoiceActive = !!data.active
+        root.apsaraVoiceState = String(data.state || (data.active ? "listening" : "idle"))
+      }
+    }
+  }
+
+  Timer {
+    interval: 600
+    repeat: true
+    running: root.opened && (root.apsaraOpen || root.apsaraVoiceActive)
+    onTriggered: if (!apsaraVoicePollProc.running) apsaraVoicePollProc.running = true
+  }
+
+  Process {
     id: resumeProc
     command: ["python3", root.py, "api", "resume", JSON.stringify({ focus: true })]
     stdout: StdioCollector {
@@ -1954,7 +2192,7 @@ Item {
           event.accepted = true
         }
         Keys.onPressed: function(event) {
-          var inputFocused = searchField.input.activeFocus || storeSearch.input.activeFocus || pathField.input.activeFocus || dllField.activeFocus || fileField.input.activeFocus
+          var inputFocused = searchField.input.activeFocus || storeSearch.input.activeFocus || pathField.input.activeFocus || dllField.activeFocus || fileField.input.activeFocus || apsaraInput.activeFocus
           if ((event.modifiers & Qt.AltModifier)) {
             if (event.key === Qt.Key_1) root.view = "home"
             else if (event.key === Qt.Key_2) root.view = "library"
@@ -2347,6 +2585,43 @@ Item {
                 running: root.opened
                 triggeredOnStart: true
                 onTriggered: clock.text = Qt.formatTime(new Date(), "hh:mm")
+              }
+            }
+            Rectangle {
+              Layout.preferredWidth: apsaraBtnRow.implicitWidth + Style.space(18)
+              Layout.preferredHeight: Style.space(34)
+              radius: height / 2
+              color: root.apsaraOpen ? root.steamBlue : (apsaraBtnMouse.containsMouse ? root.steamHover : root.steamCard)
+              border.width: 1
+              border.color: root.apsaraOpen ? root.steamBlue : root.steamLine
+              Row {
+                id: apsaraBtnRow
+                anchors.centerIn: parent
+                spacing: Style.space(6)
+                ApsaraRobot {
+                  scaleFactor: 0.38
+                  state: root.apsaraBusy ? "thinking" : (root.apsaraVoiceActive ? root.apsaraVoiceState : "idle")
+                  anchors.verticalCenter: parent.verticalCenter
+                }
+                Text {
+                  text: "Apsara"
+                  color: root.apsaraOpen ? root.steamOnAccent : root.steamText
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.bodySmall
+                  font.bold: true
+                  anchors.verticalCenter: parent.verticalCenter
+                }
+              }
+              MouseArea {
+                id: apsaraBtnMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onEntered: root.playNavSound()
+                onClicked: {
+                  root.playLocalSound("tab", false)
+                  root.apsaraOpen = !root.apsaraOpen
+                }
               }
             }
             Rectangle {
@@ -5097,6 +5372,229 @@ Item {
                   root.resMenuOpen = false
                   root.update({ resolution: modelData })
                 }
+              }
+            }
+          }
+        }
+      }
+
+      // -------------------------------------------------------------- Apsara Assistant Drawer
+      Rectangle {
+        id: apsaraDrawer
+        visible: root.apsaraOpen
+        anchors.top: parent.top
+        anchors.bottom: parent.bottom
+        anchors.right: parent.right
+        anchors.topMargin: Style.space(66)
+        width: Math.min(parent.width * 0.45, Style.space(460))
+        z: 50
+        color: root.steamNav
+        border.width: 1
+        border.color: root.steamLine
+
+        MouseArea { anchors.fill: parent; onClicked: {} }
+
+        ColumnLayout {
+          anchors.fill: parent
+          anchors.margins: Style.space(16)
+          spacing: Style.space(12)
+
+          // Header with Apsara Robot + Voice Toggle
+          RowLayout {
+            Layout.fillWidth: true
+            spacing: Style.space(12)
+            ApsaraRobot {
+              scaleFactor: 1.0
+              state: root.apsaraBusy ? "thinking" : (root.apsaraVoiceActive ? root.apsaraVoiceState : "idle")
+              waving: root.apsaraOpen && apsaraMessages.count === 0
+            }
+            ColumnLayout {
+              Layout.fillWidth: true
+              spacing: Style.space(2)
+              Text {
+                text: "Apsara Assistant"
+                color: root.steamText
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.subtitle
+                font.bold: true
+              }
+              Text {
+                text: root.apsaraBusy
+                  ? "Thinking with " + root.apsaraModel + "…"
+                  : (root.apsaraVoiceActive ? ("Live (" + root.apsaraVoiceModel + "): " + root.apsaraVoiceState) : "RAG + Game Tools · Ready")
+                color: root.apsaraVoiceActive ? root.steamGreen : root.steamBlue
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+              }
+            }
+            Chip {
+              caption: root.apsaraVoiceActive ? "Stop Voice" : "Voice"
+              glyph: root.apsaraVoiceActive ? "\uf04d" : "\uf130"
+              onClicked: root.toggleApsaraVoice()
+            }
+          }
+
+          // Under-the-hood Reasoning Model Switcher
+          ColumnLayout {
+            Layout.fillWidth: true
+            spacing: Style.space(6)
+            Text {
+              text: "REASONING MODEL"
+              color: root.steamMuted
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              font.bold: true
+            }
+            Flow {
+              Layout.fillWidth: true
+              spacing: Style.space(6)
+              Repeater {
+                model: [
+                  { id: "gemini-4-hydrogen", label: "4 Hydrogen" },
+                  { id: "gemini-4-neon", label: "4 Neon" },
+                  { id: "gemini-3.8-flash", label: "3.8 Flash" },
+                  { id: "gemini-2.5-flash", label: "2.5 Flash" }
+                ]
+                delegate: SelectPill {
+                  required property var modelData
+                  caption: modelData.label
+                  active: root.apsaraModel === modelData.id
+                  onClicked: root.apsaraModel = modelData.id
+                }
+              }
+            }
+            Text {
+              text: "VOICE LIVE MODEL"
+              color: root.steamMuted
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              font.bold: true
+            }
+            Flow {
+              Layout.fillWidth: true
+              spacing: Style.space(6)
+              Repeater {
+                model: [
+                  { id: "gemini-4-live", label: "Gemini 4 Live" },
+                  { id: "gemini-3.1-flash-live-preview", label: "3.1 Flash Live (Backup)" }
+                ]
+                delegate: SelectPill {
+                  required property var modelData
+                  caption: modelData.label
+                  active: root.apsaraVoiceModel === modelData.id
+                  onClicked: root.apsaraVoiceModel = modelData.id
+                }
+              }
+            }
+          }
+
+          // Quick action chips
+          Flow {
+            Layout.fillWidth: true
+            spacing: Style.space(6)
+            Repeater {
+              model: ["Check my library", "Diagnose crashes", "Check NBA Live 2003", "Search Prototype 2"]
+              delegate: Chip {
+                required property string modelData
+                caption: modelData
+                onClicked: root.apsaraAsk(modelData)
+              }
+            }
+          }
+
+          Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: root.steamLine }
+
+          // Chat messages
+          ListView {
+            id: apsaraChatList
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            clip: true
+            spacing: Style.space(10)
+            model: apsaraMessages
+            onCountChanged: Qt.callLater(function() { apsaraChatList.positionViewAtEnd() })
+            delegate: ColumnLayout {
+              required property string role
+              required property string text
+              required property string model
+              required property string tools
+              width: apsaraChatList.width
+              spacing: Style.space(4)
+              Rectangle {
+                Layout.alignment: role === "user" ? Qt.AlignRight : Qt.AlignLeft
+                Layout.maximumWidth: apsaraChatList.width * 0.9
+                implicitWidth: Math.min(apsaraChatList.width * 0.9, msgText.implicitWidth + Style.space(20))
+                implicitHeight: msgText.implicitHeight + Style.space(16)
+                radius: Style.space(10)
+                color: role === "user" ? root.steamBlue : root.steamCard
+                border.width: role === "user" ? 0 : 1
+                border.color: root.steamLine
+                Text {
+                  id: msgText
+                  anchors.fill: parent
+                  anchors.margins: Style.space(10)
+                  text: parent.parent.text
+                  color: parent.parent.role === "user" ? root.steamOnAccent : root.steamText
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.bodySmall
+                  wrapMode: Text.Wrap
+                }
+              }
+              Text {
+                visible: tools !== "" || model !== ""
+                Layout.alignment: role === "user" ? Qt.AlignRight : Qt.AlignLeft
+                text: (model ? model : "") + (tools ? " · tools: " + tools : "")
+                color: root.steamMuted
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+              }
+            }
+          }
+
+          // Input box
+          RowLayout {
+            Layout.fillWidth: true
+            spacing: Style.space(8)
+            Rectangle {
+              Layout.fillWidth: true
+              Layout.preferredHeight: Style.space(38)
+              radius: Style.space(8)
+              color: root.steamCard
+              border.width: 1
+              border.color: apsaraInput.activeFocus ? root.steamBlue : root.steamLine
+              TextInput {
+                id: apsaraInput
+                anchors.fill: parent
+                anchors.margins: Style.space(10)
+                color: root.steamText
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.bodySmall
+                verticalAlignment: TextInput.AlignVCenter
+                clip: true
+                Keys.onReturnPressed: {
+                  var txt = apsaraInput.text
+                  apsaraInput.text = ""
+                  root.apsaraAsk(txt)
+                }
+                Text {
+                  anchors.fill: parent
+                  verticalAlignment: Text.AlignVCenter
+                  text: "Ask Apsara to fix a game, check logs, or launch…"
+                  color: root.steamMuted
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.bodySmall
+                  visible: apsaraInput.text === "" && !apsaraInput.activeFocus
+                }
+              }
+            }
+            PlayButton {
+              caption: "ASK"
+              glyph: "\uf1d8"
+              enabled: !root.apsaraBusy
+              onClicked: {
+                var txt = apsaraInput.text
+                apsaraInput.text = ""
+                root.apsaraAsk(txt)
               }
             }
           }
