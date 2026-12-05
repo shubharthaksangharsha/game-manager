@@ -867,18 +867,18 @@ Item {
           border.color: robo.inkColor
           rotation: 8
         }
-        // Right arm: Shh/Mute (covering mouth), Listening (cupping ear), Thinking, or Waving
+        // Right arm: Shh/Mute (covering mouth), Listening (cupping ear), Goodbye (waving), Thinking, or Waving
         Rectangle {
-          x: robo.state === "muted" ? 40 : (robo.state === "listening" ? 55 : (robo.waving ? 54 : 49))
-          y: robo.state === "muted" ? 32 : (robo.state === "listening" ? 26 : (robo.waving ? 39 : 53))
+          x: robo.state === "muted" ? 40 : (robo.state === "listening" ? 55 : ((robo.waving || robo.state === "goodbye") ? 54 : 49))
+          y: robo.state === "muted" ? 32 : (robo.state === "listening" ? 26 : ((robo.waving || robo.state === "goodbye") ? 36 : 53))
           width: 9
-          height: (robo.state === "muted" || robo.state === "listening" || robo.waving) ? 17 : 15
+          height: (robo.state === "muted" || robo.state === "listening" || robo.waving || robo.state === "goodbye") ? 18 : 15
           color: robo.state === "muted" ? robo.accentColor : robo.cardLight
           border.width: 3
           border.color: robo.inkColor
-          z: (robo.state === "muted" || robo.state === "listening" || robo.waving) ? 4 : 0
+          z: (robo.state === "muted" || robo.state === "listening" || robo.waving || robo.state === "goodbye") ? 4 : 0
           transformOrigin: Item.Top
-          rotation: robo.state === "muted" ? 115 : (robo.state === "listening" ? 140 : (robo.waving ? -40 : (robo.state === "thinking" ? -22 : -8)))
+          rotation: robo.state === "muted" ? 115 : (robo.state === "listening" ? 140 : ((robo.waving || robo.state === "goodbye") ? -42 : (robo.state === "thinking" ? -22 : -8)))
           Behavior on x { NumberAnimation { duration: 180; easing.type: Easing.OutBack } }
           Behavior on y { NumberAnimation { duration: 180; easing.type: Easing.OutBack } }
           Behavior on rotation { NumberAnimation { duration: 180; easing.type: Easing.OutBack } }

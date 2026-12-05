@@ -672,6 +672,14 @@ def run_voice_session(reasoning_model: str = DEFAULT_MODEL, voice_model: str = L
                             "required": ["request"],
                         },
                     },
+                    {
+                        "name": "bye",
+                        "description": "End the Apsara voice session politely with a short farewell message when the user says bye, goodbye, or asks to stop/exit.",
+                        "parameters": {
+                            "type": "OBJECT",
+                            "properties": {"message": {"type": "STRING", "description": "Short farewell message to display and say"}},
+                        },
+                    },
                 ]
             }],
         }
@@ -717,6 +725,7 @@ def run_voice_session(reasoning_model: str = DEFAULT_MODEL, voice_model: str = L
         greeted = False
         cur_transcript = ""
         turn_done = False
+        bye_requested = False
         while not stop_flag.is_set():
             raw = ws.recv_message()
             if raw is None:
@@ -740,7 +749,12 @@ def run_voice_session(reasoning_model: str = DEFAULT_MODEL, voice_model: str = L
                 for fc in fcalls:
                     name = fc.get("name", "")
                     args = fc.get("args") or {}
-                    if name == "troubleshoot_and_fix_game":
+                    if name == "bye":
+                        farewell = str(args.get("message") or "Goodbye! Have fun gaming!")
+                        bye_requested = True
+                        _write_voice_state(state="goodbye", activity=farewell)
+                        res = {"ok": True, "farewell": farewell}
+                    elif name == "troubleshoot_and_fix_game":
                         _write_voice_state(state="thinking", activity="Fixing with 4 Hydrogen…")
                         res = ask(str(args.get("request") or ""), model=reasoning_model)
                     elif name in TOOL_DISPATCH:
@@ -750,7 +764,8 @@ def run_voice_session(reasoning_model: str = DEFAULT_MODEL, voice_model: str = L
                         res = {"ok": False, "error": f"Unknown tool: {name}"}
                     responses.append({"id": fc.get("id"), "name": name, "response": {"result": res}})
                 ws.send_text(json.dumps({"toolResponse": {"functionResponses": responses}}))
-                _write_voice_state(activity="")
+                if not bye_requested:
+                    _write_voice_state(activity="")
             sc = msg.get("serverContent") or {}
             in_tr = (sc.get("inputTranscription") or {}).get("text")
             if in_tr:
@@ -761,12 +776,16 @@ def run_voice_session(reasoning_model: str = DEFAULT_MODEL, voice_model: str = L
                 _write_voice_state(transcript=cur_transcript.strip())
             if sc.get("turnComplete"):
                 turn_done = True
+                if bye_requested:
+                    time.sleep(1.5)
+                    stop_flag.set()
+                    break
                 _write_voice_state(state="muted" if mute_flag.exists() else "listening", activity="")
             mt = sc.get("modelTurn") or {}
             for part in mt.get("parts") or []:
                 inline = part.get("inlineData") or {}
                 if inline.get("data") and play.stdin:
-                    _write_voice_state(state="speaking")
+                    _write_voice_state(state="goodbye" if bye_requested else "speaking")
                     play.stdin.write(base64.b64decode(inline["data"]))
                     play.stdin.flush()
     except (OSError, EOFError, ValueError):
