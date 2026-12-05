@@ -755,17 +755,40 @@ Item {
           }
         }
 
-        // Ears
-        Rectangle { x: 2; y: 24; width: 8; height: 17; color: robo.accentColor; border.width: 3; border.color: robo.inkColor }
-        Rectangle { x: 56; y: 24; width: 8; height: 17; color: robo.accentColor; border.width: 3; border.color: robo.inkColor }
-
-        // Light-mode Head (matching ~/mysecondwebsite)
+        // Ears (green pulse when listening, matching ~/mysecondwebsite)
         Rectangle {
-          x: 8; y: 13; width: 50; height: 36; radius: 2
+          x: 2; y: 24; width: 8; height: 17
+          color: robo.state === "listening" ? "#10B981" : robo.accentColor
+          border.width: 3; border.color: robo.inkColor
+          SequentialAnimation on opacity {
+            loops: Animation.Infinite
+            running: robo.state === "listening"
+            NumberAnimation { to: 0.55; duration: 400 }
+            NumberAnimation { to: 1.0; duration: 400 }
+          }
+        }
+        Rectangle {
+          x: 56; y: 24; width: 8; height: 17
+          color: robo.state === "listening" ? "#10B981" : robo.accentColor
+          border.width: 3; border.color: robo.inkColor
+          SequentialAnimation on opacity {
+            loops: Animation.Infinite
+            running: robo.state === "listening"
+            NumberAnimation { to: 0.55; duration: 400 }
+            NumberAnimation { to: 1.0; duration: 400 }
+          }
+        }
+
+        // Light-mode Head (tilts when listening or thinking, matching ~/mysecondwebsite)
+        Rectangle {
+          x: 8; y: robo.state === "listening" ? 15 : 13; width: 50; height: 36; radius: 2
           color: robo.cardLight
           border.width: 4
           border.color: robo.inkColor
           z: 2
+          rotation: robo.state === "listening" ? -5 : (robo.state === "thinking" ? 6 : 0)
+          Behavior on rotation { NumberAnimation { duration: 200; easing.type: Easing.OutBack } }
+          Behavior on y { NumberAnimation { duration: 200; easing.type: Easing.OutBack } }
 
           // Subtle inner bottom-right pixel shade
           Rectangle {
@@ -786,11 +809,12 @@ Item {
             color: robo.inkColor
           }
 
-          // Animated 3-bar mouth
+          // Animated 3-bar mouth (dimmed when muted/shh)
           Row {
             anchors.horizontalCenter: parent.horizontalCenter
             y: 23
             spacing: 3
+            opacity: robo.state === "muted" ? 0.15 : 1.0
             Repeater {
               model: 3
               delegate: Rectangle {
@@ -843,13 +867,20 @@ Item {
           border.color: robo.inkColor
           rotation: 8
         }
+        // Right arm: Shh/Mute (covering mouth), Listening (cupping ear), Thinking, or Waving
         Rectangle {
-          x: 49; y: 53; width: 9; height: 15
-          color: robo.cardLight
+          x: robo.state === "muted" ? 40 : (robo.state === "listening" ? 55 : (robo.waving ? 54 : 49))
+          y: robo.state === "muted" ? 32 : (robo.state === "listening" ? 26 : (robo.waving ? 39 : 53))
+          width: 9
+          height: (robo.state === "muted" || robo.state === "listening" || robo.waving) ? 17 : 15
+          color: robo.state === "muted" ? robo.accentColor : robo.cardLight
           border.width: 3
           border.color: robo.inkColor
+          z: (robo.state === "muted" || robo.state === "listening" || robo.waving) ? 4 : 0
           transformOrigin: Item.Top
-          rotation: robo.waving ? -40 : (robo.state === "thinking" ? -22 : -8)
+          rotation: robo.state === "muted" ? 115 : (robo.state === "listening" ? 140 : (robo.waving ? -40 : (robo.state === "thinking" ? -22 : -8)))
+          Behavior on x { NumberAnimation { duration: 180; easing.type: Easing.OutBack } }
+          Behavior on y { NumberAnimation { duration: 180; easing.type: Easing.OutBack } }
           Behavior on rotation { NumberAnimation { duration: 180; easing.type: Easing.OutBack } }
         }
       }
@@ -1002,7 +1033,10 @@ Item {
   property string apsaraModel: "gemini-4-hydrogen"
   property string apsaraVoiceModel: "gemini-4-live"
   property bool apsaraVoiceActive: false
+  property bool apsaraMuted: false
   property string apsaraVoiceState: "idle"
+  property string apsaraTranscript: ""
+  property string apsaraActivity: ""
   ListModel { id: apsaraMessages }
 
   function apsaraAsk(text) {
@@ -1027,12 +1061,25 @@ Item {
       apsaraVoiceCtrlProc.command = ["python3", root.apsaraPy, "voice-stop"]
       apsaraVoiceCtrlProc.running = true
       root.apsaraVoiceActive = false
+      root.apsaraMuted = false
       root.apsaraVoiceState = "idle"
+      root.apsaraTranscript = ""
+      root.apsaraActivity = ""
     } else {
       root.apsaraVoiceActive = true
+      root.apsaraMuted = false
       root.apsaraVoiceState = "connecting"
       Quickshell.execDetached(["python3", root.apsaraPy, "voice-start", root.apsaraModel, root.apsaraVoiceModel])
     }
+  }
+
+  function toggleApsaraMute() {
+    if (!root.apsaraVoiceActive) return
+    root.playLocalSound("select", false)
+    root.apsaraMuted = !root.apsaraMuted
+    root.apsaraVoiceState = root.apsaraMuted ? "muted" : "listening"
+    apsaraVoiceCtrlProc.command = ["python3", root.apsaraPy, "voice-toggle-mute"]
+    apsaraVoiceCtrlProc.running = true
   }
 
   function open(payloadJson) {
@@ -2074,7 +2121,10 @@ Item {
         var data = {}
         try { data = JSON.parse(text || "{}") } catch (e) { return }
         root.apsaraVoiceActive = !!data.active
-        root.apsaraVoiceState = String(data.state || (data.active ? "listening" : "idle"))
+        root.apsaraMuted = !!data.muted
+        root.apsaraVoiceState = String(data.state || (data.active ? (data.muted ? "muted" : "listening") : "idle"))
+        root.apsaraTranscript = String(data.transcript || "")
+        root.apsaraActivity = String(data.activity || "")
       }
     }
   }
@@ -5447,35 +5497,93 @@ Item {
         }
       }
 
-      // -------------------------------------------------------------- Floating Apsara Robot (only robot, no drawer clutter)
-      Item {
+      // -------------------------------------------------------------- Floating Apsara Robot + Transcript Above + Mute
+      Column {
         id: apsaraFloating
         anchors.right: parent.right
         anchors.bottom: parent.bottom
-        anchors.rightMargin: Style.space(26)
-        anchors.bottomMargin: Style.space(22)
-        width: 72
-        height: 82
+        anchors.rightMargin: Style.space(22)
+        anchors.bottomMargin: Style.space(18)
+        spacing: Style.space(8)
         z: 50
-        scale: apsaraFloatMouse.pressed ? 0.92 : (apsaraFloatMouse.containsMouse || root.apsaraVoiceActive ? 1.08 : 1.0)
-        Behavior on scale { NumberAnimation { duration: 180; easing.type: Easing.OutBack } }
 
-        ApsaraRobot {
-          anchors.centerIn: parent
-          scaleFactor: 1.0
-          state: root.apsaraBusy ? "thinking" : (root.apsaraVoiceActive ? root.apsaraVoiceState : "idle")
-          waving: apsaraFloatMouse.containsMouse && !root.apsaraVoiceActive
-          bubbleText: root.apsaraVoiceActive
-            ? (root.apsaraVoiceState === "connecting" ? "CONNECTING" : root.apsaraVoiceState.toUpperCase())
-            : (apsaraFloatMouse.containsMouse ? "TALK TO APSARA" : "")
+        // Input Transcription / Activity Pill going UP above the robot
+        Rectangle {
+          visible: root.apsaraVoiceActive && (root.apsaraActivity !== "" || root.apsaraTranscript !== "")
+          anchors.right: parent.right
+          width: Math.min(Style.space(320), chipRowApsara.implicitWidth + Style.space(24))
+          height: Math.max(Style.space(32), trText.implicitHeight + Style.space(14))
+          radius: Style.space(14)
+          color: Util.alpha(root.steamBg, 0.94)
+          border.width: 1
+          border.color: root.apsaraVoiceState === "thinking" ? root.steamBlue : root.steamLine
+          Row {
+            id: chipRowApsara
+            anchors.centerIn: parent
+            spacing: Style.space(8)
+            Rectangle {
+              width: 7; height: 7; radius: 4
+              anchors.verticalCenter: parent.verticalCenter
+              color: root.apsaraVoiceState === "thinking" ? "#F59E0B" : (root.apsaraMuted ? root.steamUrgent : "#10B981")
+              SequentialAnimation on opacity {
+                loops: Animation.Infinite
+                running: root.apsaraVoiceState === "thinking" || root.apsaraVoiceState === "listening"
+                NumberAnimation { to: 0.35; duration: 400 }
+                NumberAnimation { to: 1.0; duration: 400 }
+              }
+            }
+            Text {
+              id: trText
+              text: root.apsaraActivity !== "" ? root.apsaraActivity : root.apsaraTranscript
+              color: root.steamText
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.Wrap
+              maximumLineCount: 2
+              elide: Text.ElideLeft
+              width: Math.min(implicitWidth, Style.space(270))
+            }
+          }
         }
-        MouseArea {
-          id: apsaraFloatMouse
-          anchors.fill: parent
-          hoverEnabled: true
-          cursorShape: Qt.PointingHandCursor
-          onEntered: root.playNavSound()
-          onClicked: root.toggleApsaraVoice()
+
+        Row {
+          anchors.right: parent.right
+          spacing: Style.space(10)
+
+          // Mute / Unmute Pill (when connected)
+          Chip {
+            visible: root.apsaraVoiceActive
+            anchors.verticalCenter: parent.verticalCenter
+            caption: root.apsaraMuted ? "Unmute" : "Mute"
+            glyph: root.apsaraMuted ? "\uf131" : "\uf130"
+            onClicked: root.toggleApsaraMute()
+          }
+
+          // Floating Light-Mode Apsara Robot
+          Item {
+            width: 72
+            height: 82
+            scale: apsaraFloatMouse.pressed ? 0.92 : (apsaraFloatMouse.containsMouse || root.apsaraVoiceActive ? 1.08 : 1.0)
+            Behavior on scale { NumberAnimation { duration: 180; easing.type: Easing.OutBack } }
+
+            ApsaraRobot {
+              anchors.centerIn: parent
+              scaleFactor: 1.0
+              state: root.apsaraBusy ? "thinking" : (root.apsaraVoiceActive ? root.apsaraVoiceState : "idle")
+              waving: apsaraFloatMouse.containsMouse && !root.apsaraVoiceActive
+              bubbleText: root.apsaraVoiceActive
+                ? (root.apsaraMuted ? "SHH · MUTED" : (root.apsaraVoiceState === "connecting" ? "CONNECTING" : root.apsaraVoiceState.toUpperCase()))
+                : (apsaraFloatMouse.containsMouse ? "TALK TO APSARA" : "")
+            }
+            MouseArea {
+              id: apsaraFloatMouse
+              anchors.fill: parent
+              hoverEnabled: true
+              cursorShape: Qt.PointingHandCursor
+              onEntered: root.playNavSound()
+              onClicked: root.toggleApsaraVoice()
+            }
+          }
         }
       }
 

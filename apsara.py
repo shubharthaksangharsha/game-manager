@@ -607,30 +607,79 @@ def run_voice_session(reasoning_model: str = DEFAULT_MODEL, voice_model: str = L
                 "responseModalities": ["AUDIO"],
                 "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": "Aoede"}}},
             },
+            "inputAudioTranscription": {},
+            "outputAudioTranscription": {},
             "systemInstruction": {
                 "parts": [{
                     "text": (
                         "You are Apsara, a concise, friendly voice gaming assistant inside Game Manager. "
-                        "For any Game Manager action, log check, game fix, install, or question about games, "
-                        "call ask_game_assistant and summarize the answer clearly in 1-2 short sentences."
+                        "Use list_library, control_game, navigate_ui, and search_or_install_game directly for "
+                        "reading library, counting playable games, launching/pausing/stopping games, navigating UI, or searching/installing. "
+                        "Use troubleshoot_and_fix_game ONLY when the user has a game crash, bug, log issue, missing DLL, display/fullscreen issue, or needs a fix. "
+                        "Keep spoken replies brief (1-2 sentences)."
                     )
                 }]
             },
             "tools": [{
-                "functionDeclarations": [{
-                    "name": "ask_game_assistant",
-                    "description": "Delegate Game Manager RAG lookup, diagnostics, fixes, launching, or store actions to the reasoning model.",
-                    "parameters": {
-                        "type": "OBJECT",
-                        "properties": {"request": {"type": "STRING", "description": "User's game request or question"}},
-                        "required": ["request"],
+                "functionDeclarations": [
+                    {
+                        "name": "list_library",
+                        "description": "List installed games, running/installing status, display settings, and health.",
+                        "parameters": {"type": "OBJECT", "properties": {}},
                     },
-                }]
+                    {
+                        "name": "control_game",
+                        "description": "Play, pause, resume, stop, kill, restart, or check status of a game.",
+                        "parameters": {
+                            "type": "OBJECT",
+                            "properties": {
+                                "action": {"type": "STRING", "description": "play, pause, resume, stop, kill, restart, or status"},
+                                "game_id": {"type": "STRING", "description": "Game ID"},
+                            },
+                            "required": ["action"],
+                        },
+                    },
+                    {
+                        "name": "navigate_ui",
+                        "description": "Navigate Game Manager UI to a view (home, library, store, downloads, settings), game, or page.",
+                        "parameters": {
+                            "type": "OBJECT",
+                            "properties": {
+                                "view": {"type": "STRING"},
+                                "game_id": {"type": "STRING"},
+                                "page": {"type": "STRING"},
+                                "slug": {"type": "STRING"},
+                            },
+                        },
+                    },
+                    {
+                        "name": "search_or_install_game",
+                        "description": "Search the Game Manager store or install a game by slug.",
+                        "parameters": {
+                            "type": "OBJECT",
+                            "properties": {
+                                "query": {"type": "STRING"},
+                                "install_slug": {"type": "STRING"},
+                            },
+                        },
+                    },
+                    {
+                        "name": "troubleshoot_and_fix_game",
+                        "description": "Delegate deep game troubleshooting, crash log analysis, DLL/registry fixes, or display/mouse repairs to Gemini 4 Hydrogen.",
+                        "parameters": {
+                            "type": "OBJECT",
+                            "properties": {"request": {"type": "STRING", "description": "Problem description to diagnose and fix"}},
+                            "required": ["request"],
+                        },
+                    },
+                ]
             }],
         }
     }
     ws.send_text(json.dumps(setup_msg))
 
+    mute_flag = CONFIG_DIR / "apsara_voice.muted"
+    mute_flag.unlink(missing_ok=True)
     stop_flag = threading.Event()
     rec = subprocess.Popen(
         ["parecord", "--raw", "--rate=16000", "--channels=1", "--format=s16le"],
@@ -649,6 +698,8 @@ def run_voice_session(reasoning_model: str = DEFAULT_MODEL, voice_model: str = L
             pcm = rec.stdout.read(3200)
             if not pcm:
                 break
+            if mute_flag.exists():
+                continue
             try:
                 ws.send_text(json.dumps({
                     "realtimeInput": {
@@ -659,11 +710,13 @@ def run_voice_session(reasoning_model: str = DEFAULT_MODEL, voice_model: str = L
                 break
 
     mic_thread = threading.Thread(target=mic_loop, daemon=True)
-    _write_voice_state(active=True, pid=os.getpid(), state="listening", model=LIVE_VOICE_MODEL, reasoningModel=reasoning_model)
+    _write_voice_state(active=True, muted=False, pid=os.getpid(), state="listening", model=chosen_voice, reasoningModel=reasoning_model, transcript="", activity="")
     mic_thread.start()
 
     try:
         greeted = False
+        cur_transcript = ""
+        turn_done = False
         while not stop_flag.is_set():
             raw = ws.recv_message()
             if raw is None:
@@ -681,18 +734,34 @@ def run_voice_session(reasoning_model: str = DEFAULT_MODEL, voice_model: str = L
                     }
                 }))
             if "toolCall" in msg:
-                _write_voice_state(state="thinking")
+                _write_voice_state(state="thinking", activity="Running tool…")
                 fcalls = msg["toolCall"].get("functionCalls") or []
                 responses = []
                 for fc in fcalls:
-                    req_text = str((fc.get("args") or {}).get("request") or "")
-                    res = ask(req_text, model=reasoning_model)
-                    _write_voice_state(lastReply=res.get("reply") or "")
-                    responses.append({"id": fc.get("id"), "name": fc.get("name"), "response": {"result": res}})
+                    name = fc.get("name", "")
+                    args = fc.get("args") or {}
+                    if name == "troubleshoot_and_fix_game":
+                        _write_voice_state(state="thinking", activity="Fixing with 4 Hydrogen…")
+                        res = ask(str(args.get("request") or ""), model=reasoning_model)
+                    elif name in TOOL_DISPATCH:
+                        _write_voice_state(state="thinking", activity=name.replace("_", " "))
+                        res = TOOL_DISPATCH[name](args)
+                    else:
+                        res = {"ok": False, "error": f"Unknown tool: {name}"}
+                    responses.append({"id": fc.get("id"), "name": name, "response": {"result": res}})
                 ws.send_text(json.dumps({"toolResponse": {"functionResponses": responses}}))
+                _write_voice_state(activity="")
             sc = msg.get("serverContent") or {}
+            in_tr = (sc.get("inputTranscription") or {}).get("text")
+            if in_tr:
+                if turn_done:
+                    cur_transcript = ""
+                    turn_done = False
+                cur_transcript += in_tr
+                _write_voice_state(transcript=cur_transcript.strip())
             if sc.get("turnComplete"):
-                _write_voice_state(state="listening")
+                turn_done = True
+                _write_voice_state(state="muted" if mute_flag.exists() else "listening", activity="")
             mt = sc.get("modelTurn") or {}
             for part in mt.get("parts") or []:
                 inline = part.get("inlineData") or {}
@@ -704,10 +773,11 @@ def run_voice_session(reasoning_model: str = DEFAULT_MODEL, voice_model: str = L
         pass
     finally:
         stop_flag.set()
+        mute_flag.unlink(missing_ok=True)
         ws.close()
         rec.terminate()
         play.terminate()
-        _write_voice_state(active=False, state="idle", pid=0)
+        _write_voice_state(active=False, muted=False, state="idle", pid=0, transcript="", activity="")
     return 0
 
 
@@ -738,6 +808,17 @@ def main(argv: list[str]) -> int:
                 pass
         _write_voice_state(active=False, state="idle", pid=0)
         print(json.dumps({"ok": True, "active": False}))
+        return 0
+    if len(argv) >= 1 and argv[0] == "voice-toggle-mute":
+        mute_flag = CONFIG_DIR / "apsara_voice.muted"
+        if mute_flag.exists():
+            mute_flag.unlink(missing_ok=True)
+            _write_voice_state(muted=False, state="listening")
+            print(json.dumps({"ok": True, "muted": False}))
+        else:
+            mute_flag.write_text("1")
+            _write_voice_state(muted=True, state="muted")
+            print(json.dumps({"ok": True, "muted": True}))
         return 0
     if len(argv) >= 1 and argv[0] == "voice-status":
         st = store.read_json(APSARA_STATE_PATH, {"active": False, "state": "idle"})
