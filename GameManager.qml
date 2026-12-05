@@ -687,6 +687,19 @@ Item {
   property real reveal: 0
   property bool pausedByUs: false
   property string pausedNames: ""
+  readonly property bool overlayActive: root.pausedByUs || root.hasRunningGame()
+
+  function hasRunningGame() {
+    for (var i = 0; i < root.games.length; i++) {
+      if (root.games[i] && root.games[i].running) return true
+    }
+    return false
+  }
+
+  function testSound(event) {
+    soundProc.command = root.api("sound", { event: event })
+    soundProc.running = true
+  }
   property string toastGlyph: ""
   property string toastTag: ""
   property string toastTitle: ""
@@ -1683,8 +1696,14 @@ Item {
         root.pausedNames = names.join(", ")
         root.showToast("\uf04c", root.pausedNames, "Paused while Game Manager is open", "GAME PAUSED")
         root.refresh()
+        Qt.callLater(function() { keyCatcher.forceActiveFocus() })
       }
     }
+  }
+
+  Process {
+    id: soundProc
+    command: []
   }
 
   Process {
@@ -1798,22 +1817,45 @@ Item {
 
   FloatingWindow {
     id: panel
-    visible: root.opened || root.reveal > 0
+    visible: !root.overlayActive && (root.opened || root.reveal > 0)
     title: "Game Manager"
     color: root.steamBg
     implicitWidth: Style.space(1320)
     implicitHeight: Style.space(840)
     minimumSize: Qt.size(Style.space(800), Style.space(520))
     onVisibleChanged: {
-      if (!visible && root.opened) root.dismiss()
+      if (!visible && !root.overlayActive && root.opened) root.dismiss()
     }
+    Item { id: floatingHost; anchors.fill: parent }
+  }
 
-    Rectangle {
-      id: window
-      anchors.fill: parent
-      opacity: root.reveal
-      color: root.steamBg
-      clip: true
+  PanelWindow {
+    id: overlayPanel
+    visible: root.overlayActive && (root.opened || root.reveal > 0)
+    anchors { top: true; bottom: true; left: true; right: true }
+    color: "transparent"
+    WlrLayershell.namespace: "game-manager"
+    WlrLayershell.layer: WlrLayer.Overlay
+    WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
+    exclusionMode: ExclusionMode.Ignore
+    Rectangle { anchors.fill: parent; color: Color.menu.scrim; opacity: root.reveal }
+    MouseArea { anchors.fill: parent; onClicked: root.dismiss() }
+    Item { id: overlayHost; anchors.fill: parent }
+  }
+
+  Rectangle {
+    id: window
+    parent: root.overlayActive ? overlayHost : floatingHost
+    anchors.centerIn: parent
+    width: root.overlayActive ? Math.min(parent.width - Style.space(48), Style.space(1720)) : parent.width
+    height: root.overlayActive ? Math.min(parent.height - Style.space(40), Style.space(1040)) : parent.height
+    opacity: root.reveal
+    scale: root.overlayActive ? (0.94 + 0.06 * root.reveal) : 1
+    radius: root.overlayActive ? root.steamRadius + Style.space(4) : 0
+    border.width: root.overlayActive ? 1 : 0
+    border.color: root.steamLine
+    color: root.steamBg
+    clip: true
 
       MouseArea { anchors.fill: parent; onClicked: root.resMenuOpen = false }
       FocusScope {
@@ -3757,6 +3799,77 @@ Item {
               }
 
               SettingCard {
+                title: "Sound"
+                glyph: "\uf028"
+                SettingRow {
+                  title: "Sound effects"
+                  description: "Play audio feedback when launching, pausing, resuming, or quitting a game."
+                  Switch { checked: root.settings.soundEnabled !== false; onToggled: root.setSetting("soundEnabled", !checked) }
+                }
+                SettingRow {
+                  title: "Sound style"
+                  description: "Voice uses Gemini 3.8 Flash TTS cues; Chime uses subtle synthesized tones."
+                  Row {
+                    spacing: Style.space(8)
+                    SelectPill { caption: "Voice (TTS)"; active: (root.settings.soundPack || "voice") === "voice"; onClicked: root.setSetting("soundPack", "voice") }
+                    SelectPill { caption: "Chime"; active: root.settings.soundPack === "chime"; onClicked: root.setSetting("soundPack", "chime") }
+                  }
+                }
+                SettingRow {
+                  title: "Volume"
+                  description: "Playback level for Game Manager sound effects."
+                  Row {
+                    spacing: Style.space(8)
+                    Repeater {
+                      model: [0, 25, 50, 75, 100]
+                      delegate: SelectPill {
+                        required property int modelData
+                        caption: modelData + "%"
+                        active: (root.settings.soundVolume !== undefined ? Number(root.settings.soundVolume) : 80) === modelData
+                        onClicked: root.setSetting("soundVolume", modelData)
+                      }
+                    }
+                  }
+                }
+                SettingRow {
+                  title: "On Play"
+                  description: "Play a sound when starting a game."
+                  Row {
+                    spacing: Style.space(10)
+                    Chip { caption: "Test"; glyph: "\uf04b"; onClicked: root.testSound("play") }
+                    Switch { checked: root.settings.soundPlay !== false; onToggled: root.setSetting("soundPlay", !checked) }
+                  }
+                }
+                SettingRow {
+                  title: "On Pause"
+                  description: "Play a sound when pausing a game."
+                  Row {
+                    spacing: Style.space(10)
+                    Chip { caption: "Test"; glyph: "\uf04c"; onClicked: root.testSound("pause") }
+                    Switch { checked: root.settings.soundPause !== false; onToggled: root.setSetting("soundPause", !checked) }
+                  }
+                }
+                SettingRow {
+                  title: "On Resume"
+                  description: "Play a sound when resuming a game."
+                  Row {
+                    spacing: Style.space(10)
+                    Chip { caption: "Test"; glyph: "\uf04b"; onClicked: root.testSound("resume") }
+                    Switch { checked: root.settings.soundResume !== false; onToggled: root.setSetting("soundResume", !checked) }
+                  }
+                }
+                SettingRow {
+                  title: "On Quit"
+                  description: "Play a sound when closing or force-closing a game."
+                  Row {
+                    spacing: Style.space(10)
+                    Chip { caption: "Test"; glyph: "\uf04d"; onClicked: root.testSound("quit") }
+                    Switch { checked: root.settings.soundQuit !== false; onToggled: root.setSetting("soundQuit", !checked) }
+                  }
+                }
+              }
+
+              SettingCard {
                 title: "New games"
                 glyph: "\uf108"
                 SettingRow {
@@ -4834,7 +4947,6 @@ Item {
         }
       }
       }
-    }
   }
 
   PanelWindow {

@@ -36,6 +36,13 @@ DEFAULT_SETTINGS = {
     "autoFix": True,
     "deleteArchives": True,
     "notifications": True,
+    "soundEnabled": True,
+    "soundPack": "voice",
+    "soundVolume": 80,
+    "soundPlay": True,
+    "soundPause": True,
+    "soundResume": True,
+    "soundQuit": True,
     "defaultFullscreen": True,
     "defaultResolution": "1024x768",
     "defaultGpu": "auto",
@@ -43,6 +50,8 @@ DEFAULT_SETTINGS = {
     "lockMouse": True,
     "proton": "auto",
 }
+SOUND_DIR = Path(__file__).resolve().parent / "sounds"
+USER_SOUND_DIR = CONFIG_DIR / "sounds"
 ERROR_LINE = re.compile(r"err|fail|crash|exception|missing|not found|unhandled|warn|closed after", re.I)
 HARMLESS_LINE = re.compile(r"nvngx_update\.exe|fsync: up and running|esync: up and running", re.I)
 COVER_DIR = CONFIG_DIR / "covers"
@@ -2274,6 +2283,53 @@ def launch_env(game: dict) -> dict:
     return env
 
 
+def play_sound(event: str, force: bool = False) -> bool:
+    """Play a UI sound effect (play, pause, resume, quit) without blocking."""
+    prefs = settings()
+    if not force:
+        if not prefs.get("soundEnabled", True):
+            return False
+        key = f"sound{event.capitalize()}"
+        if not prefs.get(key, True):
+            return False
+    try:
+        volume = max(0, min(100, int(prefs.get("soundVolume", 80))))
+    except (TypeError, ValueError):
+        volume = 80
+    if volume <= 0 and not force:
+        return False
+    if force and volume <= 0:
+        volume = 80
+    pack = str(prefs.get("soundPack") or "voice")
+    sound_file = USER_SOUND_DIR / f"{event}.wav"
+    if not sound_file.is_file():
+        if pack == "chime":
+            sound_file = SOUND_DIR / "chime" / f"{event}.wav"
+        else:
+            sound_file = SOUND_DIR / f"{event}.wav"
+    if not sound_file.is_file():
+        return False
+    pw_play = shutil.which("pw-play")
+    paplay = shutil.which("paplay")
+    if pw_play:
+        cmd = [pw_play, "--volume", f"{volume / 100:.2f}", str(sound_file)]
+    elif paplay:
+        cmd = [paplay, f"--volume={int(volume * 65536 / 100)}", str(sound_file)]
+    else:
+        return False
+    try:
+        subprocess.Popen(
+            cmd,
+            start_new_session=True,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        return True
+    except OSError:
+        return False
+
+
 def cmd_play(body: dict) -> int:
     library = load_library()
     game = find_game(library, str(body.get("id") or ""))
@@ -2329,6 +2385,7 @@ def cmd_play(body: dict) -> int:
     if game.get("fullscreen") or monitor_name:
         start_cover(game, monitor_name)
     self_command("--watch", game["id"])
+    play_sound("play")
     game["lastPlayed"] = time.time()
     game["pausedFor"] = 0
     game["pausedAt"] = 0
@@ -2380,6 +2437,7 @@ def cmd_stop(body: dict) -> int:
     if still:
         return fail(f"{game.get('name')} is still running")
     restore_fullscreen_monitors(game["id"])
+    play_sound("quit")
     return ok({"message": f"Closed {game.get('name')}", "running": False})
 
 
@@ -2406,7 +2464,7 @@ def cmd_pause(body: dict) -> int:
         log_event("pause", f"Paused {game.get('name')}", game["id"])
     save_library(library)
     if names:
-        restore_fullscreen_monitors(force=True)
+        play_sound("pause")
     return ok({"message": "Paused " + ", ".join(names) if names else "Already paused", "paused": True, "games": names})
 
 
@@ -2442,10 +2500,10 @@ def cmd_resume(body: dict) -> int:
     library = load_library()
     games = [game for game in targets(library, body) if is_running(game)]
     names = resume_games(library, games)
-    if games and games[0].get("fullscreen"):
-        prepare_fullscreen_monitor(games[0], resolve_monitor(games[0].get("monitor")))
     if body.get("focus", True) and games:
         focus_game(games[0])
+    if names:
+        play_sound("resume")
     return ok({"message": "Resumed " + ", ".join(names) if names else "Nothing was paused", "paused": False, "games": names})
 
 
@@ -2469,6 +2527,7 @@ def cmd_kill(body: dict) -> int:
     if is_running(game):
         return fail(f"{game.get('name')} is still running")
     restore_fullscreen_monitors(game["id"])
+    play_sound("quit")
     return ok({"message": f"Force closed {game.get('name')}", "running": False})
 
 
@@ -2540,6 +2599,12 @@ def cmd_settings(body: dict) -> int:
                 return fail(f"Unknown screen: {value}")
         if key == "proton" and value != "auto" and value not in [version["name"] for version in proton_versions()]:
             return fail("That Proton version is not installed")
+        if key == "soundPack" and value not in ("voice", "chime"):
+            return fail("soundPack must be voice or chime")
+        if key == "soundVolume":
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                return fail("soundVolume must be a number from 0 to 100")
+            value = max(0, min(100, int(value)))
         current[key] = value
     if changes:
         library["settings"] = current
@@ -2746,6 +2811,7 @@ COMMANDS = {
     "kill": cmd_kill,
     "restart": cmd_restart,
     "settings": cmd_settings,
+    "sound": lambda body: ok({"played": play_sound(str(body.get("event") or "play"), force=True)}),
     "logs": cmd_logs,
     "open": cmd_open,
 }
