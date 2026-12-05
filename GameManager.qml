@@ -697,7 +697,12 @@ Item {
   }
 
   function testSound(event) {
-    soundProc.command = root.api("sound", { event: event })
+    soundProc.command = root.api("sound", { event: event, force: true })
+    soundProc.running = true
+  }
+
+  function playUiSound(event) {
+    soundProc.command = root.api("sound", { event: event, force: false })
     soundProc.running = true
   }
   property string toastGlyph: ""
@@ -752,6 +757,7 @@ Item {
     root.refreshStore()
     if (!root.featuredLoaded) root.loadFeatured()
     if (!wasOpen && root.settings.pauseOnOpen !== false && !pauseProc.running) pauseProc.running = true
+    if (!wasOpen && !root.hasRunningGame()) root.playUiSound("open")
   }
 
   function close() {
@@ -766,6 +772,8 @@ Item {
     if (root.pausedByUs) {
       root.pausedByUs = false
       resumeProc.running = true
+    } else {
+      root.playUiSound("close")
     }
   }
 
@@ -3865,6 +3873,24 @@ Item {
                     spacing: Style.space(10)
                     Chip { caption: "Test"; glyph: "\uf04d"; onClicked: root.testSound("quit") }
                     Switch { checked: root.settings.soundQuit !== false; onToggled: root.setSetting("soundQuit", !checked) }
+                  }
+                }
+                SettingRow {
+                  title: "On Open"
+                  description: "Play a sound when opening Game Manager."
+                  Row {
+                    spacing: Style.space(10)
+                    Chip { caption: "Test"; glyph: "\uf04b"; onClicked: root.testSound("open") }
+                    Switch { checked: root.settings.soundOpen !== false; onToggled: root.setSetting("soundOpen", !checked) }
+                  }
+                }
+                SettingRow {
+                  title: "On Close"
+                  description: "Play a sound when dismissing Game Manager."
+                  Row {
+                    spacing: Style.space(10)
+                    Chip { caption: "Test"; glyph: "\uf00d"; onClicked: root.testSound("close") }
+                    Switch { checked: root.settings.soundClose !== false; onToggled: root.setSetting("soundClose", !checked) }
                   }
                 }
               }

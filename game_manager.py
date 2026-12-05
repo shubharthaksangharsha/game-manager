@@ -43,6 +43,8 @@ DEFAULT_SETTINGS = {
     "soundPause": True,
     "soundResume": True,
     "soundQuit": True,
+    "soundOpen": True,
+    "soundClose": True,
     "defaultFullscreen": True,
     "defaultResolution": "1024x768",
     "defaultGpu": "auto",
@@ -2811,7 +2813,7 @@ COMMANDS = {
     "kill": cmd_kill,
     "restart": cmd_restart,
     "settings": cmd_settings,
-    "sound": lambda body: ok({"played": play_sound(str(body.get("event") or "play"), force=True)}),
+    "sound": lambda body: ok({"played": play_sound(str(body.get("event") or "play"), force=bool(body.get("force", True)))}),
     "logs": cmd_logs,
     "open": cmd_open,
 }
