@@ -9,6 +9,7 @@ import json
 import math
 import os
 import re
+import shutil
 import socket
 import ssl
 import struct
@@ -31,6 +32,7 @@ import store  # noqa: E402
 CONFIG_DIR = game_manager.CONFIG_DIR
 APSARA_STATE_PATH = CONFIG_DIR / "apsara_voice.json"
 APSARA_RAG_PATH = CONFIG_DIR / "apsara_rag.json"
+APSARA_RESUMPTION_PATH = CONFIG_DIR / "apsara_resumption.json"
 
 AVAILABLE_MODELS = [
     {"id": "gemini-4-hydrogen", "label": "4 Hydrogen", "note": "Default reasoning & tools"},
@@ -581,7 +583,68 @@ class _SimpleWS:
             pass
 
 
+def _ensure_echo_cancel() -> tuple[str | None, str | None]:
+    """Ensure PipeWire/PulseAudio WebRTC echo-cancellation is loaded so webcam mics don't echo."""
+    try:
+        out = subprocess.check_output(["pactl", "list", "short", "sources"], text=True, timeout=3)
+        if "echo-cancel-source" not in out:
+            subprocess.run(
+                ["pactl", "load-module", "module-echo-cancel", "aec_method=webrtc"],
+                check=False,
+                timeout=3,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            out = subprocess.check_output(["pactl", "list", "short", "sources"], text=True, timeout=3)
+        sinks = subprocess.check_output(["pactl", "list", "short", "sinks"], text=True, timeout=3)
+        src = "echo-cancel-source" if "echo-cancel-source" in out else None
+        snk = "echo-cancel-sink" if "echo-cancel-sink" in sinks else None
+        return src, snk
+    except (OSError, subprocess.SubprocessError):
+        return None, None
+
+
+def _capture_screen_b64() -> str | None:
+    """Capture the focused monitor using grim for Gemini Live vision."""
+    grim = shutil.which("grim")
+    if not grim:
+        return None
+    output_name = ""
+    try:
+        mons = json.loads(subprocess.check_output(["hyprctl", "monitors", "-j"], text=True, timeout=3))
+        focused = next((m for m in mons if m.get("focused")), mons[0] if mons else None)
+        if focused and focused.get("name"):
+            output_name = str(focused["name"])
+    except (OSError, subprocess.SubprocessError, ValueError):
+        pass
+    tmp = CONFIG_DIR / "apsara_screen.png"
+    cmd = [grim]
+    if output_name:
+        cmd += ["-o", output_name]
+    cmd.append(str(tmp))
+    try:
+        subprocess.run(cmd, check=True, timeout=5, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        data = tmp.read_bytes()
+        tmp.unlink(missing_ok=True)
+        return base64.b64encode(data).decode()
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def _load_resumption_handle() -> str:
+    data = store.read_json(APSARA_RESUMPTION_PATH, {})
+    if isinstance(data, dict) and data.get("handle") and time.time() - float(data.get("updated") or 0) < 900:
+        return str(data["handle"])
+    return ""
+
+
+def _save_resumption_handle(handle: str) -> None:
+    if handle:
+        store.write_json(APSARA_RESUMPTION_PATH, {"handle": handle, "updated": time.time()})
+
+
 def run_voice_session(reasoning_model: str = DEFAULT_MODEL, voice_model: str = LIVE_VOICE_MODEL) -> int:
+    import shutil
     keys = game_manager.gemini_keys()
     if not keys:
         _write_voice_state(active=False, state="error", error="No Gemini API key found")
@@ -600,6 +663,7 @@ def run_voice_session(reasoning_model: str = DEFAULT_MODEL, voice_model: str = L
         _write_voice_state(active=False, state="error", error=str(exc))
         return 1
 
+    saved_handle = _load_resumption_handle()
     setup_msg = {
         "setup": {
             "model": f"models/{chosen_voice}",
@@ -607,16 +671,16 @@ def run_voice_session(reasoning_model: str = DEFAULT_MODEL, voice_model: str = L
                 "responseModalities": ["AUDIO"],
                 "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": "Aoede"}}},
             },
+            "sessionResumption": {"handle": saved_handle} if saved_handle else {},
             "inputAudioTranscription": {},
             "outputAudioTranscription": {},
             "systemInstruction": {
                 "parts": [{
                     "text": (
                         "You are Apsara, a concise, friendly voice gaming assistant inside Game Manager. "
-                        "Use list_library, control_game, navigate_ui, and search_or_install_game directly for "
-                        "reading library, counting playable games, launching/pausing/stopping games, navigating UI, or searching/installing. "
+                        "Use list_library, control_game, navigate_ui, search_or_install_game, and look_at_screen directly. "
                         "Use troubleshoot_and_fix_game ONLY when the user has a game crash, bug, log issue, missing DLL, display/fullscreen issue, or needs a fix. "
-                        "Keep spoken replies brief (1-2 sentences)."
+                        "Tools run asynchronously in the background—keep responses brief (1-2 sentences)."
                     )
                 }]
             },
@@ -624,11 +688,13 @@ def run_voice_session(reasoning_model: str = DEFAULT_MODEL, voice_model: str = L
                 "functionDeclarations": [
                     {
                         "name": "list_library",
+                        "behavior": "NON_BLOCKING",
                         "description": "List installed games, running/installing status, display settings, and health.",
                         "parameters": {"type": "OBJECT", "properties": {}},
                     },
                     {
                         "name": "control_game",
+                        "behavior": "NON_BLOCKING",
                         "description": "Play, pause, resume, stop, kill, restart, or check status of a game.",
                         "parameters": {
                             "type": "OBJECT",
@@ -641,6 +707,7 @@ def run_voice_session(reasoning_model: str = DEFAULT_MODEL, voice_model: str = L
                     },
                     {
                         "name": "navigate_ui",
+                        "behavior": "NON_BLOCKING",
                         "description": "Navigate Game Manager UI to a view (home, library, store, downloads, settings), game, or page.",
                         "parameters": {
                             "type": "OBJECT",
@@ -654,6 +721,7 @@ def run_voice_session(reasoning_model: str = DEFAULT_MODEL, voice_model: str = L
                     },
                     {
                         "name": "search_or_install_game",
+                        "behavior": "NON_BLOCKING",
                         "description": "Search the Game Manager store or install a game by slug.",
                         "parameters": {
                             "type": "OBJECT",
@@ -664,7 +732,14 @@ def run_voice_session(reasoning_model: str = DEFAULT_MODEL, voice_model: str = L
                         },
                     },
                     {
+                        "name": "look_at_screen",
+                        "behavior": "NON_BLOCKING",
+                        "description": "Capture a screenshot of the user's focused monitor (game window or Game Manager UI) to visually inspect what is on screen.",
+                        "parameters": {"type": "OBJECT", "properties": {}},
+                    },
+                    {
                         "name": "troubleshoot_and_fix_game",
+                        "behavior": "NON_BLOCKING",
                         "description": "Delegate deep game troubleshooting, crash log analysis, DLL/registry fixes, or display/mouse repairs to Gemini 4 Hydrogen.",
                         "parameters": {
                             "type": "OBJECT",
@@ -674,6 +749,7 @@ def run_voice_session(reasoning_model: str = DEFAULT_MODEL, voice_model: str = L
                     },
                     {
                         "name": "bye",
+                        "behavior": "NON_BLOCKING",
                         "description": "End the Apsara voice session politely with a short farewell message when the user says bye, goodbye, or asks to stop/exit.",
                         "parameters": {
                             "type": "OBJECT",
@@ -686,19 +762,21 @@ def run_voice_session(reasoning_model: str = DEFAULT_MODEL, voice_model: str = L
     }
     ws.send_text(json.dumps(setup_msg))
 
+    aec_src, aec_snk = _ensure_echo_cancel()
     mute_flag = CONFIG_DIR / "apsara_voice.muted"
     mute_flag.unlink(missing_ok=True)
     stop_flag = threading.Event()
-    rec = subprocess.Popen(
-        ["parecord", "--raw", "--rate=16000", "--channels=1", "--format=s16le"],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-    )
-    play = subprocess.Popen(
-        ["paplay", "--raw", "--rate=24000", "--channels=1", "--format=s16le"],
-        stdin=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-    )
+    speaking_until = 0.0
+
+    rec_cmd = ["parecord", "--raw", "--rate=16000", "--channels=1", "--format=s16le"]
+    if aec_src:
+        rec_cmd += ["--device", aec_src]
+    play_cmd = ["paplay", "--raw", "--rate=24000", "--channels=1", "--format=s16le"]
+    if aec_snk:
+        play_cmd += ["--device", aec_snk]
+
+    rec = subprocess.Popen(rec_cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    play = subprocess.Popen(play_cmd, stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)
 
     def mic_loop() -> None:
         assert rec.stdout is not None
@@ -706,7 +784,8 @@ def run_voice_session(reasoning_model: str = DEFAULT_MODEL, voice_model: str = L
             pcm = rec.stdout.read(3200)
             if not pcm:
                 break
-            if mute_flag.exists():
+            # Hardware/WebRTC AEC + software speaker-gate so webcam mic never echoes Apsara
+            if mute_flag.exists() or time.time() < speaking_until:
                 continue
             try:
                 ws.send_text(json.dumps({
@@ -717,20 +796,104 @@ def run_voice_session(reasoning_model: str = DEFAULT_MODEL, voice_model: str = L
             except OSError:
                 break
 
+    def alert_loop() -> None:
+        """Proactively push install/crash events from activity.log into the live session."""
+        log_path = game_manager.ACTIVITY_PATH
+        pos = log_path.stat().st_size if log_path.is_file() else 0
+        while not stop_flag.is_set():
+            time.sleep(2.0)
+            if not log_path.is_file():
+                continue
+            try:
+                size = log_path.stat().st_size
+                if size <= pos:
+                    continue
+                with log_path.open("r", errors="replace") as fh:
+                    fh.seek(pos)
+                    new_lines = fh.read().splitlines()
+                pos = size
+                for line in new_lines:
+                    try:
+                        ev = json.loads(line)
+                    except ValueError:
+                        continue
+                    if ev.get("kind") in ("install", "crash", "doctor") and ev.get("message"):
+                        ws.send_text(json.dumps({
+                            "clientContent": {
+                                "turns": [{
+                                    "role": "user",
+                                    "parts": [{"text": f"[System Alert - {ev['kind'].upper()}]: {ev['message']}. Briefly inform the user."}]
+                                }],
+                                "turnComplete": True,
+                            }
+                        }))
+            except OSError:
+                pass
+
     mic_thread = threading.Thread(target=mic_loop, daemon=True)
+    alert_thread = threading.Thread(target=alert_loop, daemon=True)
     _write_voice_state(active=True, muted=False, pid=os.getpid(), state="listening", model=chosen_voice, reasoningModel=reasoning_model, transcript="", activity="")
     mic_thread.start()
+    alert_thread.start()
+
+    bye_requested = False
+
+    def run_tool_async(fc: dict) -> None:
+        nonlocal bye_requested
+        name = fc.get("name", "")
+        args = fc.get("args") or {}
+        if name == "bye":
+            farewell = str(args.get("message") or "Goodbye! Have fun gaming!")
+            bye_requested = True
+            _write_voice_state(state="goodbye", activity=farewell)
+            res = {"ok": True, "farewell": farewell}
+        elif name == "look_at_screen":
+            _write_voice_state(state="thinking", activity="Looking at screen…")
+            b64 = _capture_screen_b64()
+            if b64:
+                try:
+                    ws.send_text(json.dumps({"realtimeInput": {"video": {"mimeType": "image/png", "data": b64}}}))
+                    res = {"ok": True, "captured": True}
+                except OSError as exc:
+                    res = {"ok": False, "error": str(exc)}
+            else:
+                res = {"ok": False, "error": "Could not capture screen"}
+        elif name == "troubleshoot_and_fix_game":
+            _write_voice_state(state="thinking", activity="Fixing with 4 Hydrogen…")
+            res = ask(str(args.get("request") or ""), model=reasoning_model)
+        elif name in TOOL_DISPATCH:
+            _write_voice_state(state="thinking", activity=name.replace("_", " "))
+            res = TOOL_DISPATCH[name](args)
+        else:
+            res = {"ok": False, "error": f"Unknown tool: {name}"}
+        try:
+            ws.send_text(json.dumps({
+                "toolResponse": {
+                    "functionResponses": [{
+                        "id": fc.get("id"),
+                        "name": name,
+                        "response": {"result": res, "scheduling": "INTERRUPT" if name == "bye" else "WHEN_IDLE"},
+                    }]
+                }
+            }))
+        except OSError:
+            pass
+        if not bye_requested:
+            _write_voice_state(activity="")
 
     try:
-        greeted = False
+        greeted = bool(saved_handle)
         cur_transcript = ""
         turn_done = False
-        bye_requested = False
         while not stop_flag.is_set():
             raw = ws.recv_message()
             if raw is None:
                 break
             msg = json.loads(raw)
+            if "sessionResumptionUpdate" in msg:
+                handle = (msg["sessionResumptionUpdate"] or {}).get("newHandle")
+                if handle:
+                    _save_resumption_handle(str(handle))
             if "setupComplete" in msg and not greeted:
                 greeted = True
                 ws.send_text(json.dumps({
@@ -743,29 +906,8 @@ def run_voice_session(reasoning_model: str = DEFAULT_MODEL, voice_model: str = L
                     }
                 }))
             if "toolCall" in msg:
-                _write_voice_state(state="thinking", activity="Running tool…")
-                fcalls = msg["toolCall"].get("functionCalls") or []
-                responses = []
-                for fc in fcalls:
-                    name = fc.get("name", "")
-                    args = fc.get("args") or {}
-                    if name == "bye":
-                        farewell = str(args.get("message") or "Goodbye! Have fun gaming!")
-                        bye_requested = True
-                        _write_voice_state(state="goodbye", activity=farewell)
-                        res = {"ok": True, "farewell": farewell}
-                    elif name == "troubleshoot_and_fix_game":
-                        _write_voice_state(state="thinking", activity="Fixing with 4 Hydrogen…")
-                        res = ask(str(args.get("request") or ""), model=reasoning_model)
-                    elif name in TOOL_DISPATCH:
-                        _write_voice_state(state="thinking", activity=name.replace("_", " "))
-                        res = TOOL_DISPATCH[name](args)
-                    else:
-                        res = {"ok": False, "error": f"Unknown tool: {name}"}
-                    responses.append({"id": fc.get("id"), "name": name, "response": {"result": res}})
-                ws.send_text(json.dumps({"toolResponse": {"functionResponses": responses}}))
-                if not bye_requested:
-                    _write_voice_state(activity="")
+                for fc in msg["toolCall"].get("functionCalls") or []:
+                    threading.Thread(target=run_tool_async, args=(fc,), daemon=True).start()
             sc = msg.get("serverContent") or {}
             in_tr = (sc.get("inputTranscription") or {}).get("text")
             if in_tr:
@@ -785,8 +927,10 @@ def run_voice_session(reasoning_model: str = DEFAULT_MODEL, voice_model: str = L
             for part in mt.get("parts") or []:
                 inline = part.get("inlineData") or {}
                 if inline.get("data") and play.stdin:
+                    audio_bytes = base64.b64decode(inline["data"])
+                    speaking_until = max(speaking_until, time.time()) + (len(audio_bytes) / 48000.0) + 0.35
                     _write_voice_state(state="goodbye" if bye_requested else "speaking")
-                    play.stdin.write(base64.b64decode(inline["data"]))
+                    play.stdin.write(audio_bytes)
                     play.stdin.flush()
     except (OSError, EOFError, ValueError):
         pass
