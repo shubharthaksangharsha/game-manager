@@ -224,6 +224,7 @@ def sync_catalog() -> None:
             if e["slug"] not in seen_slugs:
                 entries.append(e)
                 seen_slugs.add(e["slug"])
+        entries.sort(key=lambda item: str(item.get("title") or "").lower())
         write_json(CATALOG_PATH, {"synced": time.time(), "games": entries})
 
     todo = [entry for entry in entries if not detail_fresh(entry["slug"])]
@@ -298,7 +299,11 @@ def _parse_apunka_post(post: dict, cats: dict[int, str], verify_pixeldrain: bool
         cover = imgs[0]
     genres = [cats[c] for c in (post.get("categories") or []) if c in cats]
     plain = strip_tags(content)
-    about = plain[:600].strip()
+    plain = re.sub(r"If you are searching the highly compressed pc games on the internet.*?(?:android devices|procedure is given under the post[^.]*\.)", "", plain, flags=re.I | re.S).strip()
+    sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", plain[:900]) if len(s.strip()) > 15]
+    about = [" ".join(sentences[:3])] if sentences else ([plain[:400].strip()] if plain[:400].strip() else [])
+    if len(sentences) > 3:
+        about.append(" ".join(sentences[3:6]))
     size_match = re.search(r"\b(\d+(?:\.\d+)?\s*(?:GB|MB))\b", (post.get("title") or {}).get("rendered") or "" + " " + plain[:400], re.I)
     size_str = size_match.group(1).upper() if size_match else ""
     total_bytes = size_bytes(size_str)

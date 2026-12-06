@@ -2915,7 +2915,7 @@ Item {
                     Text {
                       width: Math.min(parent.width, Style.space(720))
                       visible: text !== ""
-                      text: parent.hero && parent.hero.about && parent.hero.about.length ? parent.hero.about[0] : ""
+                      text: parent.hero && parent.hero.about ? (Array.isArray(parent.hero.about) ? (parent.hero.about[0] || "") : String(parent.hero.about)) : ""
                       color: root.steamMuted
                       font.family: root.fontFamily
                       font.pixelSize: Style.font.body
@@ -3762,7 +3762,7 @@ Item {
                         spacing: Style.space(10)
                         SectionTitle { text: "About this game" }
                         Repeater {
-                          model: overviewColumn.game && overviewColumn.game.about && overviewColumn.game.about.length ? overviewColumn.game.about.slice(0, 4) : []
+                          model: overviewColumn.game && overviewColumn.game.about ? (Array.isArray(overviewColumn.game.about) ? overviewColumn.game.about.slice(0, 4) : [String(overviewColumn.game.about)]) : []
                           Text {
                             required property string modelData
                             width: parent.width
@@ -3776,7 +3776,7 @@ Item {
                         }
                         Text {
                           width: parent.width
-                          visible: !overviewColumn.game || !overviewColumn.game.about || overviewColumn.game.about.length === 0
+                          visible: !overviewColumn.game || !overviewColumn.game.about || (Array.isArray(overviewColumn.game.about) ? overviewColumn.game.about.length === 0 : String(overviewColumn.game.about).length === 0)
                           text: overviewColumn.game ? overviewColumn.game.configNote : ""
                           color: root.steamMuted
                           font.family: root.fontFamily
@@ -3880,7 +3880,7 @@ Item {
 
                     Text {
                       width: parent.width
-                      visible: !!overviewColumn.game && !!overviewColumn.game.about && overviewColumn.game.about.length > 0
+                      visible: !!overviewColumn.game && !!overviewColumn.game.about && (Array.isArray(overviewColumn.game.about) ? overviewColumn.game.about.length > 0 : String(overviewColumn.game.about).length > 0)
                       text: overviewColumn.game ? overviewColumn.game.configNote : ""
                       color: root.steamMuted
                       font.family: root.fontFamily

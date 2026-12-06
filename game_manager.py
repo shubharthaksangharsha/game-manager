@@ -1082,6 +1082,7 @@ def fresh_game(name: str, exe: Path, game_id: str) -> dict:
         "dllOverrides": ",".join(overrides),
         "config": config,
         "files": files,
+        **({"cpuLimit": "0-3"} if ("prototype2" in exe.stem.lower() or "prototype 2" in name.lower()) else {}),
     }
 
 
@@ -1671,13 +1672,31 @@ def install_worker(slug: str, file_name: str) -> None:
 
 
 def apply_crack_files(target: Path, exe: Path) -> None:
-    """Copy Crack/NoCD files shipped with an ISO into the installed game folder."""
-    for folder in target.rglob("*"):
-        if folder.is_dir() and folder.name.lower() == "crack":
-            for src in folder.rglob("*"):
+    """Copy Crack/NoCD/NoDVD files shipped with an archive/repack into the installed game folder."""
+    preferred = ("prophet", "flt", "codex", "plaza", "skidrow", "reloaded", "goldberg")
+    roots = [target]
+    if exe.parent != target:
+        roots.append(exe.parent)
+    seen: set[Path] = set()
+    for root in roots:
+        if not root.is_dir():
+            continue
+        for folder in root.rglob("*"):
+            if folder in seen or not folder.is_dir():
+                continue
+            if folder.name.lower() not in ("crack", "nodvd", "nocd"):
+                continue
+            seen.add(folder)
+            subdirs = [d for d in folder.iterdir() if d.is_dir()]
+            chosen_root = folder
+            if subdirs and not any(f.is_file() for f in folder.iterdir()):
+                # Pick the most Proton-compatible release group folder when multiple exist (e.g. NoDVD/PROPHET)
+                by_name = {d.name.lower(): d for d in subdirs}
+                chosen_root = next((by_name[p] for p in preferred if p in by_name), subdirs[0])
+            for src in chosen_root.rglob("*"):
                 if not src.is_file():
                     continue
-                rel = src.relative_to(folder)
+                rel = src.relative_to(chosen_root)
                 dst = exe.parent / rel
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(src, dst)
@@ -1774,6 +1793,11 @@ def run_doctor(game_id: str, fix: bool) -> dict:
         return game["health"]
 
     machine, external, local = store.needed_dlls(exe)
+    for dll_name, dll_path in list(local.items()):
+        if dll_name.startswith(("binkw", "msvcp", "msvcr", "steam", "valve", "d3dx", "xinput")):
+            continue
+        _, sub_ext, _ = store.needed_dlls(dll_path)
+        external |= {n for n in sub_ext if store.from_redist(n)}
     builtin = store.builtin_dlls(proton, machine)
     proton_log = Path.home() / f"steam-{game['id']}.log"
     launch_log = LOG_DIR / f"{game['id']}.launch.log"
@@ -1787,6 +1811,12 @@ def run_doctor(game_id: str, fix: bool) -> dict:
     wanted = {name for name in external if not name.startswith(("api-ms-", "ext-ms-"))}
     wanted |= {name for name in hints["missing"] if name not in local}
     overrides = [part for part in (game.get("dllOverrides") or "").split(",") if part.strip()]
+    for steam_dll in ("steam_api.dll", "steam_api64.dll"):
+        if (exe.parent / steam_dll).is_file():
+            stem = steam_dll.removesuffix(".dll")
+            if not any(part.startswith(f"{stem}=") for part in overrides):
+                overrides.append(f"{stem}=n")
+                game["dllOverrides"] = ",".join(overrides)
     rows = game.get("files") or []
     for name in sorted(wanted):
         native_helper = re.fullmatch(r"d3dx9_\d+\.dll", name) is not None
@@ -2155,6 +2185,9 @@ def restore_fullscreen_monitors(game_id: str = "", force: bool = False) -> None:
 
 def launch_command(game: dict, proton: Path, exe: Path, monitor: dict | None = None) -> list[str]:
     command = [str(proton), "run", exe.name]
+    cpu_limit = str(game.get("cpuLimit") or "").strip()
+    if cpu_limit and shutil.which("taskset"):
+        command = [shutil.which("taskset") or "taskset", "-c", cpu_limit, *command]
     if not (game.get("fullscreen") and game.get("gamescope")):
         return command
     gamescope = shutil.which("gamescope")
