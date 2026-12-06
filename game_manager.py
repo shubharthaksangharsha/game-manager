@@ -1071,12 +1071,16 @@ def fresh_game(name: str, exe: Path, game_id: str) -> dict:
     if ini.is_file():
         config = {"type": "matrix-ini", "path": str(ini)}
         files.append({"name": ini.name, "required": True, "note": "Fullscreen and resolution"})
+    if "prototype2" in exe.stem.lower() or "prototype 2" in name.lower():
+        prefs_res = "1280x720"
+    else:
+        prefs_res = prefs["defaultResolution"]
     return {
         "id": game_id,
         "name": name,
         "exe": str(exe),
         "fullscreen": bool(prefs["defaultFullscreen"]),
-        "resolution": prefs["defaultResolution"],
+        "resolution": prefs_res,
         "gpu": resolve_gpu(None if prefs["defaultGpu"] == "auto" else prefs["defaultGpu"]),
         "monitor": prefs.get("defaultMonitor") or "kogan",
         "dllOverrides": ",".join(overrides),
