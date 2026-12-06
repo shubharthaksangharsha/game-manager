@@ -932,15 +932,19 @@ def find_exe(folder: Path, steps: list[str]) -> tuple[str, Path | None]:
         return bool(parts & SKIP_DIRS)
 
     def is_disc_dir(directory: Path) -> bool:
-        return directory.name.lower() in ("disc", "setup") or any(
-            (directory / marker).is_file()
-            for marker in ("autorun.inf", "data1.bin", "data1.cab", "setup.exe", "install.zip")
+        return (
+            directory.name.lower() in ("disc", "setup")
+            or any(
+                (directory / marker).is_file()
+                for marker in ("autorun.inf", "data1.bin", "data1.cab", "setup.exe", "install.zip", "fg-01.bin")
+            )
+            or any(directory.glob("setup*.exe"))
         )
 
     setups = [
         path
         for path in exes
-        if not in_skip_dir(path) and re.fullmatch(r"(setup|install|autorun)\w*\.exe", path.name, re.I)
+        if not in_skip_dir(path) and re.fullmatch(r"(setup|install|autorun)[\w\-]*\.exe", path.name, re.I)
     ]
     is_disc_root = is_disc_dir(folder) or any(is_disc_dir(path.parent) for path in setups)
     if is_disc_root and setups:
