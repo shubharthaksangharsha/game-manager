@@ -930,12 +930,14 @@ Item {
 
   property string storeQuery: ""
   property string storeGenre: ""
+  property string storeSource: ""
   property int storeLimit: 120
   property int storeOffset: 0
   property bool storeAppend: false
   property int storeTotal: 0
   property int storeCatalogSize: 0
   property var storeGenres: []
+  property var storeSources: []
   property var storeSync: ({})
   property var storeJobs: []
   property string storeSelected: ""
@@ -1352,6 +1354,7 @@ Item {
       JSON.stringify({
         query: root.storeQuery,
         genre: root.storeGenre,
+        source: root.storeSource,
         offset: offset,
         limit: reqLimit,
         semantic: root.storeSemantic
@@ -1522,6 +1525,7 @@ Item {
     root.storeTotal = data.total || 0
     root.storeCatalogSize = data.catalogSize || 0
     root.storeGenres = data.genres || []
+    root.storeSources = data.sources || []
     root.storeSync = data.sync || {}
     root.storeSemanticInfo = data.semantic || {}
     root.storeJobs = data.jobs || []
@@ -3812,6 +3816,7 @@ Item {
                               rows.push(["Display", (game.fullscreen ? "Fullscreen" : "Windowed") + " · " + game.resolution + " · " + root.monitorName(game.monitor)])
                               rows.push(["Files", root.missingCount() === 0 ? "All present" : root.missingCount() + " missing"])
                               if (game.editionLabel) rows.push(["Edition", game.editionLabel])
+                              if (game.source) rows.push(["Source", game.source])
                               rows.push(["Folder", game.installDir.replace(/^\/home\/[^/]+/, "~")])
                               var flat = []
                               for (var i = 0; i < rows.length; i++) flat.push(rows[i][0], rows[i][1])
@@ -4665,6 +4670,52 @@ Item {
                   Layout.leftMargin: Style.space(18)
                   Layout.topMargin: Style.space(18)
                   Layout.bottomMargin: Style.space(6)
+                  text: "Sources"
+                }
+                Column {
+                  Layout.fillWidth: true
+                  Repeater {
+                    model: [{ id: "", name: "All sources" }].concat(root.storeSources)
+                    Rectangle {
+                      required property var modelData
+                      width: parent ? parent.width : 0
+                      height: Style.space(32)
+                      color: root.storeSource === modelData.id ? root.steamSelected : (srcMouse.containsMouse ? root.steamHover : "transparent")
+                      Rectangle {
+                        width: 3
+                        height: parent.height
+                        color: root.storeSource === modelData.id ? root.steamBlue : "transparent"
+                      }
+                      Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        x: Style.space(18)
+                        text: modelData.name
+                        color: root.storeSource === modelData.id ? root.steamText : root.steamMuted
+                        font.family: root.fontFamily
+                        font.pixelSize: Style.font.bodySmall
+                        font.bold: root.storeSource === modelData.id
+                      }
+                      MouseArea {
+                        id: srcMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onEntered: root.playNavSound()
+                        onClicked: {
+                          root.playLocalSound("select", false)
+                          root.storeSource = modelData.id
+                          root.storeIndex = 0
+                          root.refreshStore(false)
+                          storeGrid.positionViewAtBeginning()
+                        }
+                      }
+                    }
+                  }
+                }
+                SectionTitle {
+                  Layout.leftMargin: Style.space(18)
+                  Layout.topMargin: Style.space(14)
+                  Layout.bottomMargin: Style.space(6)
                   text: "Genres"
                 }
                 Flickable {
@@ -4999,34 +5050,57 @@ Item {
                     font.pixelSize: Style.font.bodySmall
                     wrapMode: Text.WordWrap
                   }
-                  Rectangle {
+                  Row {
                     x: Style.space(20)
-                    visible: !!storeDetailColumn.game && !!storeDetailColumn.game.editionLabel
-                    width: editionRow.implicitWidth + Style.space(18)
-                    height: Style.space(26)
-                    radius: Style.space(6)
-                    color: Util.alpha(root.steamBlue, 0.14)
-                    border.width: 1
-                    border.color: Util.alpha(root.steamBlue, 0.6)
-                    Row {
-                      id: editionRow
-                      anchors.centerIn: parent
-                      spacing: Style.space(6)
-                      Text {
-                        text: "\uf1c6"
-                        color: root.steamBlue
-                        font.family: root.fontFamily
-                        font.pixelSize: Style.font.caption
-                        anchors.verticalCenter: parent.verticalCenter
+                    spacing: Style.space(8)
+                    visible: !!storeDetailColumn.game && (!!storeDetailColumn.game.editionLabel || !!storeDetailColumn.game.source)
+                    Rectangle {
+                      visible: !!storeDetailColumn.game && !!storeDetailColumn.game.editionLabel
+                      width: editionRow.implicitWidth + Style.space(18)
+                      height: Style.space(26)
+                      radius: Style.space(6)
+                      color: Util.alpha(root.steamBlue, 0.14)
+                      border.width: 1
+                      border.color: Util.alpha(root.steamBlue, 0.6)
+                      Row {
+                        id: editionRow
+                        anchors.centerIn: parent
+                        spacing: Style.space(6)
+                        Text {
+                          text: "\uf1c6"
+                          color: root.steamBlue
+                          font.family: root.fontFamily
+                          font.pixelSize: Style.font.caption
+                          anchors.verticalCenter: parent.verticalCenter
+                        }
+                        Text {
+                          text: storeDetailColumn.game ? String(storeDetailColumn.game.editionLabel || "").toUpperCase() : ""
+                          color: root.steamBlue
+                          font.family: root.fontFamily
+                          font.pixelSize: Style.font.caption
+                          font.bold: true
+                          font.letterSpacing: 0.8
+                          anchors.verticalCenter: parent.verticalCenter
+                        }
                       }
+                    }
+                    Rectangle {
+                      visible: !!storeDetailColumn.game && !!storeDetailColumn.game.source
+                      width: sourceBadgeText.implicitWidth + Style.space(18)
+                      height: Style.space(26)
+                      radius: Style.space(6)
+                      color: root.steamCard
+                      border.width: 1
+                      border.color: root.steamLine
                       Text {
-                        text: storeDetailColumn.game ? String(storeDetailColumn.game.editionLabel || "").toUpperCase() : ""
-                        color: root.steamBlue
+                        id: sourceBadgeText
+                        anchors.centerIn: parent
+                        text: storeDetailColumn.game ? ("SOURCE · " + String(storeDetailColumn.game.source || "").toUpperCase()) : ""
+                        color: root.steamText
                         font.family: root.fontFamily
                         font.pixelSize: Style.font.caption
                         font.bold: true
                         font.letterSpacing: 0.8
-                        anchors.verticalCenter: parent.verticalCenter
                       }
                     }
                   }

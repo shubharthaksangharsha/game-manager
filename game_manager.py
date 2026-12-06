@@ -911,6 +911,16 @@ def is_installing(game: dict) -> bool:
     return False
 
 
+def _source_info(slug: str = "", entry: dict | None = None) -> tuple[str, str, str]:
+    s = str(slug or "")
+    src = str((entry or {}).get("source") or "").lower()
+    if s.startswith("apunkagames-") or src == "apunkagames":
+        return "apunkagames", "ApunKaGames", store.APUNKAGAMES_SITE
+    if s:
+        return "oldgamesdownload", "OldGamesDownload", store.SITE
+    return "local", "Local", ""
+
+
 def public_game(game: dict) -> dict:
     sync_game_from_disk(game)
     exe = Path(game.get("exe") or "")
@@ -968,6 +978,9 @@ def public_game(game: dict) -> dict:
         "lastPlayed": float(game.get("lastPlayed") or 0),
         "health": game.get("health") or {},
         "editionLabel": store.SOURCE["editionLabel"] if game.get("store") else "",
+        "sourceId": _source_info(str(game.get("store") or ""))[0],
+        "source": _source_info(str(game.get("store") or ""))[1],
+        "sourceUrl": _source_info(str(game.get("store") or ""))[2],
         "paused": game_paused(game),
     }
 
@@ -1272,6 +1285,7 @@ def cmd_move(body: dict) -> int:
 def store_item(entry: dict, installed: dict, jobs: dict) -> dict:
     detail = store.cached_detail(entry["slug"]) or {}
     job = jobs.get(entry["slug"]) or {}
+    src_id, src_name, src_url = _source_info(entry["slug"], entry)
     return {
         "slug": entry["slug"],
         "title": entry["title"],
@@ -1286,7 +1300,9 @@ def store_item(entry: dict, installed: dict, jobs: dict) -> dict:
         "installed": installed.get(entry["slug"], ""),
         "job": job.get("state") or "",
         "progress": job_progress(job),
-        "source": store.SOURCE["name"],
+        "sourceId": src_id,
+        "source": src_name,
+        "sourceUrl": src_url,
         "edition": store.SOURCE["edition"],
         "editionLabel": store.SOURCE["editionLabel"],
     }
@@ -1331,6 +1347,7 @@ def cmd_store(body: dict) -> int:
     raw_query = str(body.get("query") or "").strip()
     query_spaced, query_collapsed = _norm_tokens(raw_query)
     genre = str(body.get("genre") or "")
+    source_filter = str(body.get("source") or "").strip().lower()
     offset = max(0, int(body.get("offset") or 0))
     limit = max(1, min(2000, int(body.get("limit") or 120)))
     use_semantic = bool(body.get("semantic", True))
@@ -1348,6 +1365,8 @@ def cmd_store(body: dict) -> int:
     matches: list[dict] = []
     matched_slugs: set[str] = set()
     for entry in catalog:
+        if source_filter and _source_info(entry["slug"], entry)[0] != source_filter:
+            continue
         if genre and genre not in (entry.get("genres") or []):
             continue
         if query_spaced:
@@ -1376,6 +1395,8 @@ def cmd_store(body: dict) -> int:
                 entry = by_slug.get(hit_slug)
                 if entry is None:
                     continue
+                if source_filter and _source_info(entry["slug"], entry)[0] != source_filter:
+                    continue
                 if genre and genre not in (entry.get("genres") or []):
                     continue
                 matches.append(entry)
@@ -1401,6 +1422,10 @@ def cmd_store(body: dict) -> int:
             "catalogSize": len(catalog),
             "items": items,
             "genres": genres,
+            "sources": [
+                {"id": "oldgamesdownload", "name": "OldGamesDownload"},
+                {"id": "apunkagames", "name": "ApunKaGames"},
+            ],
             "sync": {key: sync.get(key) for key in ("phase", "done", "total")},
             "semantic": {
                 "available": bool(keys),
