@@ -23,7 +23,6 @@ from pathlib import Path
 # A __pycache__ folder inside the plugin directory makes the shell reload the plugin.
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import semantic  # noqa: E402
 import store  # noqa: E402
 
 CONFIG_DIR = Path.home() / ".config" / "game-manager"
@@ -1339,6 +1338,7 @@ def _norm_tokens(text: str) -> tuple[str, str]:
 
 
 def cmd_store(body: dict) -> int:
+    import semantic  # only the store search needs numpy/Gemini embeddings
     catalog = store.load_catalog()
     sync = store.sync_state()
     if not catalog and not store.sync_running():
@@ -2979,6 +2979,7 @@ def main(argv: list[str]) -> int:
             (CONFIG_DIR / ".metadata-running").unlink(missing_ok=True)
         return 0
     if argv and argv[0] == "--sync-store":
+        import semantic
         try:
             store.sync_catalog()
             keys = gemini_keys()
@@ -2988,6 +2989,7 @@ def main(argv: list[str]) -> int:
             store.write_json(store.SYNC_PATH, {"phase": "error", "error": str(exc)})
         return 0
     if argv and argv[0] == "--index-semantic":
+        import semantic
         try:
             keys = gemini_keys()
             if keys:
