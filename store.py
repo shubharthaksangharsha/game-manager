@@ -17,11 +17,39 @@ import shutil
 import struct
 import subprocess
 import time
-import urllib.error
-import urllib.parse
-import urllib.request
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+
+
+# urllib and concurrent.futures are only needed by download/sync code paths. Loading them
+# costs ~50 ms of CPU, so the status poll (every few seconds) imports them lazily through
+# these proxies; attribute access behaves exactly like the real modules.
+import importlib as _importlib
+
+
+class _LazyModule:
+    __slots__ = ("_lazy_name",)
+
+    def __init__(self, name: str) -> None:
+        object.__setattr__(self, "_lazy_name", name)
+
+    def _lazy_load(self):
+        return _importlib.import_module(object.__getattribute__(self, "_lazy_name"))
+
+    def __getattr__(self, attr: str):
+        return getattr(self._lazy_load(), attr)
+
+
+class _LazyUrllib:
+    request = _LazyModule("urllib.request")
+    error = _LazyModule("urllib.error")
+    parse = _LazyModule("urllib.parse")
+
+
+urllib = _LazyUrllib()
+
+
+def ThreadPoolExecutor(*args, **kwargs):  # noqa: N802 - drop-in for concurrent.futures.ThreadPoolExecutor
+    return _importlib.import_module("concurrent.futures").ThreadPoolExecutor(*args, **kwargs)
 
 CONFIG_DIR = Path.home() / ".config" / "game-manager"
 GAMES_DIR = Path.home() / "Games"

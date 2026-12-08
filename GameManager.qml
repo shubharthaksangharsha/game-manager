@@ -2013,7 +2013,8 @@ Item {
 
   Timer {
     id: bgStatusTimer
-    interval: 5000
+    // 5 s while the window is open, 15 s while it is closed (background download toasts).
+    interval: root.opened ? 5000 : 15000
     repeat: true
     running: root.settings.notifications !== false
     onTriggered: {
